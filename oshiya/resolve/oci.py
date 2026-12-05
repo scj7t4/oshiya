@@ -1,9 +1,11 @@
 """Pull feature artifacts from OCI registries, through the oras library.
 
-oras handles the registry protocol: anonymous Bearer tokens, credentials from
-``~/.docker/config.json`` (including credential helpers) and redirects. This module
-only adapts it to ``OciFeatureRef`` and turns its errors into ``RegistryError``s that
-name the feature. oras does not verify blob digests; the caller must.
+oras handles the registry protocol: Bearer tokens, credentials and redirects. This
+module adapts it to ``OciFeatureRef`` and turns its errors into ``RegistryError``s
+that name the feature. oras does not verify blob digests; the caller must.
+
+Credentials come from oshiya's auth file (see ``oshiya login``) first, then from
+whatever oras finds in ``~/.docker/config.json``.
 """
 
 from collections.abc import Callable
@@ -14,11 +16,12 @@ import oras.auth
 import oras.provider
 import requests
 
+from oshiya.auth import AuthFileError, Credentials, default_auth_file, load_credentials
+from oshiya.auth.verify import registry_scheme
 from oshiya.resolve.refs import OciFeatureRef
 
 OCI_MANIFEST_MEDIA_TYPE = "application/vnd.oci.image.manifest.v1+json"
 
-_LOCALHOSTS = ("localhost", "127.0.0.1")
 # The errors oras raises for registry and network failures.
 _ORAS_ERRORS = (ValueError, requests.RequestException, oras.auth.AuthenticationException)
 
@@ -27,16 +30,41 @@ class RegistryError(Exception):
     """A registry request failed; the message names the feature ref."""
 
 
+class _StoredCredentialsAuth(oras.auth.TokenAuth):
+    """oras token auth that prefers oshiya's stored credentials for its registry.
+
+    oras calls ``load_configs`` before each manifest request to look up credentials.
+    With stored credentials we use them and skip the docker config, so the docker
+    config cannot override what ``oshiya login`` saved.
+    """
+
+    def __init__(self, credentials: Credentials | None) -> None:
+        super().__init__()
+        self._stored = credentials
+        if credentials:
+            self.set_basic_auth(credentials.username, credentials.password)
+
+    def load_configs(self, container: Any, configs: list[str] | None = None) -> None:
+        if self._stored is None:
+            super().load_configs(container, configs)
+
+
 class RegistryClient:
     """Fetch manifests and blobs for OCI feature refs.
 
-    ``registry_factory`` builds an ``oras.provider.Registry`` from its ``insecure``
-    flag; tests pass a fake. One registry object is kept per flag, so tokens are reused.
+    Each registry host gets its own ``oras.provider.Registry``, so tokens and
+    credentials for one host are never sent to another. ``registry_factory`` builds
+    one from its ``insecure`` flag; tests pass a fake.
     """
 
-    def __init__(self, registry_factory: Callable[..., Any] = oras.provider.Registry) -> None:
+    def __init__(
+        self,
+        registry_factory: Callable[..., Any] = oras.provider.Registry,
+        auth_file: Path | None = None,
+    ) -> None:
         self._registry_factory = registry_factory
-        self._registries: dict[bool, Any] = {}
+        self._auth_file = auth_file or default_auth_file()
+        self._registries: dict[str, Any] = {}
 
     def fetch_manifest(self, ref: OciFeatureRef) -> dict[str, Any]:
         try:
@@ -58,11 +86,21 @@ class RegistryClient:
             ) from error
 
     def _registry(self, ref: OciFeatureRef) -> Any:
-        # Plain HTTP only for a registry on localhost (e.g. a test registry).
-        insecure = ref.registry.split(":", 1)[0] in _LOCALHOSTS
-        if insecure not in self._registries:
-            self._registries[insecure] = self._registry_factory(insecure=insecure)
-        return self._registries[insecure]
+        if ref.registry not in self._registries:
+            insecure = registry_scheme(ref.registry) == "http"
+            try:
+                credentials = load_credentials(ref.registry, self._auth_file)
+            except AuthFileError as error:
+                raise RegistryError(f"feature {ref.raw!r}: {error}") from error
+            registry = self._registry_factory(insecure=insecure)
+            auth = _StoredCredentialsAuth(credentials)
+            # Wire the backend up the way oras.auth.get_auth_backend does.
+            auth.session = registry.session
+            auth.prefix = "http" if insecure else "https"
+            auth._tls_verify = True
+            registry.auth = auth
+            self._registries[ref.registry] = registry
+        return self._registries[ref.registry]
 
 
 def _target(ref: OciFeatureRef) -> str:

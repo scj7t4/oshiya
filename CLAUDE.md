@@ -24,6 +24,10 @@ devcontainer CLI would produce.
 - Feature metadata from `devcontainer-feature.json`: `options` (defaults and
   types), `containerEnv`, `dependsOn`, `installsAfter`
 - `overrideFeatureInstallOrder`
+- Registry authentication: `oshiya login` / `oshiya logout` manage credentials
+  in a containers `auth.json` (`--authfile`, else `$REGISTRY_AUTH_FILE`, else
+  `~/.config/containers/auth.json`). Pulls use those first, then whatever oras
+  finds in `~/.docker/config.json`
 - `remoteUser` / `containerUser`, as far as they affect feature install
   (`_REMOTE_USER`, `_CONTAINER_USER` and related env vars)
 
@@ -35,7 +39,6 @@ devcontainer CLI would produce.
 - Tarball-URL features (`https://.../feature.tgz`): rejected with an error
 - Deprecated feature forms (bare ids like `node`, absolute paths, GitHub
   release shorthand): rejected with an error
-- Registry credentials beyond what oras reads from `~/.docker/config.json`
 
 Update these lists as the supported subset changes.
 
@@ -80,7 +83,8 @@ poetry run pytest                    # run tests
 poetry run ruff check .              # lint (config in pyproject.toml)
 poetry run ruff format .             # format
 poetry run pre-commit run --all-files  # run every hook by hand
-poetry run oshiya ...     # run the CLI (once an entry point exists)
+poetry run oshiya login ghcr.io -u USER   # save registry credentials (prompts)
+poetry run oshiya logout ghcr.io          # forget them
 ```
 
 ## Conventions
@@ -132,6 +136,9 @@ poetry run oshiya ...     # run the CLI (once an entry point exists)
 - Tests that call `setup_logger()` (including through `main()`) must use the
   `restore_logging` fixture from `tests/conftest.py`. Otherwise they strip the
   handlers pytest uses to capture logs.
+- The CLI (`oshiya/cli.py`) uses argparse subcommands; `cli.run(argv, ...)`
+  takes its input sources (stdin, prompts) as parameters so tests can supply
+  them. Never accept passwords as command-line arguments.
 - Wrap buildah calls in one small module so tests can mock it. Always pass
   argument lists, never `shell=True`.
 - Use type hints throughout. Prefer dataclasses or a similar typed model over

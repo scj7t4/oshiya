@@ -1,10 +1,13 @@
+import json
 from pathlib import Path
 
 import oras.auth
+import oras.container
 import pytest
 import requests
 
-from oshiya.resolve import RegistryError, parse_feature_ref
+from oshiya.auth import Credentials, store_credentials
+from oshiya.resolve import RegistryClient, RegistryError, parse_feature_ref
 
 REF = parse_feature_ref("ghcr.io/owner/repo/feat:1", Path("/config"))
 MANIFEST_TYPE = "application/vnd.oci.image.manifest.v1+json"
@@ -127,3 +130,129 @@ def test_fetch_manifest_rejects_non_object_manifest(registry, client) -> None:
     # Act / Assert
     with pytest.raises(RegistryError, match="not a JSON object"):
         client.fetch_manifest(REF)
+
+
+def _docker_config(home: Path, registry: str, credentials: Credentials) -> None:
+    config = home / ".docker" / "config.json"
+    config.parent.mkdir(parents=True)
+    config.write_text(json.dumps({"auths": {registry: {"auth": credentials.encode()}}}))
+
+
+def test_registry_client_prefers_stored_credentials_over_docker_config(
+    registry, client, auth_file: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    Preconditions:
+    - oshiya's auth file holds credentials for ghcr.io.
+    - HOME points at a directory whose ~/.docker/config.json holds different
+      credentials for ghcr.io.
+    Steps:
+    1. Fetch a manifest so the client sets up ghcr.io's oras auth.
+    2. Have that auth look up credentials the way oras does before a request.
+    Post Conditions:
+    - The oras auth uses the stored credentials, not the docker config's.
+    """
+    # Arrange
+    stored = Credentials("oshiya-user", "oshiya-pw")
+    store_credentials("ghcr.io", stored, auth_file)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    _docker_config(tmp_path, "ghcr.io", Credentials("docker-user", "docker-pw"))
+    registry.manifests["ghcr.io/owner/repo/feat:1"] = {}
+
+    # Act
+    client.fetch_manifest(REF)
+    registry.auth.load_configs(oras.container.Container("ghcr.io/owner/repo/feat:1"))
+
+    # Assert
+    assert registry.auth._basic_auth == stored.encode()
+
+
+def test_registry_client_falls_back_to_docker_config(
+    registry, client, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    Preconditions:
+    - oshiya's auth file does not exist.
+    - HOME points at a directory whose ~/.docker/config.json holds credentials
+      for ghcr.io.
+    Steps:
+    1. Fetch a manifest so the client sets up ghcr.io's oras auth.
+    2. Have that auth look up credentials the way oras does before a request.
+    Post Conditions:
+    - The oras auth uses the docker config's credentials.
+    """
+    # Arrange
+    docker = Credentials("docker-user", "docker-pw")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    _docker_config(tmp_path, "ghcr.io", docker)
+    registry.manifests["ghcr.io/owner/repo/feat:1"] = {}
+
+    # Act
+    client.fetch_manifest(REF)
+    registry.auth.load_configs(oras.container.Container("ghcr.io/owner/repo/feat:1"))
+
+    # Assert
+    assert registry.auth._basic_auth == docker.encode()
+
+
+def test_registry_client_uses_one_oras_registry_per_host(registry_type, auth_file: Path) -> None:
+    """
+    Preconditions:
+    - A registry factory that builds a new fake registry on every call.
+    - oshiya's auth file holds credentials for ghcr.io only.
+    - Both fakes serve a manifest for their own host's ref.
+    Steps:
+    1. Fetch manifests for two refs on ghcr.io and one on quay.io.
+    Post Conditions:
+    - Two registries were built: one shared by the ghcr.io refs, one for quay.io.
+    - Only the ghcr.io registry carries the stored credentials.
+    """
+    # Arrange
+    built: list = []
+
+    def factory(insecure: bool):
+        built.append(registry_type(insecure=insecure))
+        built[-1].manifests = {
+            "ghcr.io/owner/repo/feat:1": {},
+            "ghcr.io/owner/repo/other:1": {},
+            "quay.io/owner/feat:1": {},
+        }
+        return built[-1]
+
+    store_credentials("ghcr.io", Credentials("u", "p"), auth_file)
+    client = RegistryClient(registry_factory=factory, auth_file=auth_file)
+    refs = [
+        parse_feature_ref(raw, Path("/config"))
+        for raw in (
+            "ghcr.io/owner/repo/feat:1",
+            "ghcr.io/owner/repo/other:1",
+            "quay.io/owner/feat:1",
+        )
+    ]
+
+    # Act
+    for ref in refs:
+        client.fetch_manifest(ref)
+
+    # Assert
+    assert [len(r.calls) for r in built] == [2, 1]
+    assert built[0].auth._basic_auth == Credentials("u", "p").encode()
+    assert getattr(built[1].auth, "_basic_auth", None) is None
+
+
+def test_registry_client_names_feature_when_auth_file_is_malformed(client, auth_file: Path) -> None:
+    """
+    Preconditions:
+    - oshiya's auth file is not valid JSON.
+    Steps:
+    1. Fetch a manifest with RegistryClient.fetch_manifest.
+    Post Conditions:
+    - RegistryError is raised, naming the feature ref and the auth file.
+    """
+    # Arrange
+    auth_file.write_text("not json")
+
+    # Act / Assert
+    with pytest.raises(RegistryError, match="cannot read auth file") as excinfo:
+        client.fetch_manifest(REF)
+    assert repr(REF.raw) in str(excinfo.value)

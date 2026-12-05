@@ -22,6 +22,8 @@ class FakeRegistry:
     """
 
     insecure: bool = False
+    session: Any = None
+    auth: Any = None
     manifests: dict[str, Any] = field(default_factory=dict)  # target -> manifest
     blobs: dict[str, bytes] = field(default_factory=dict)  # digest -> content
     error: Exception | None = None
@@ -54,19 +56,31 @@ class FakeRegistry:
 
 
 @pytest.fixture
+def registry_type() -> type[FakeRegistry]:
+    """The FakeRegistry class, for tests that build their own (conftest is not importable)."""
+    return FakeRegistry
+
+
+@pytest.fixture
 def registry() -> FakeRegistry:
     return FakeRegistry()
 
 
 @pytest.fixture
-def client(registry: FakeRegistry) -> RegistryClient:
-    """A RegistryClient backed by the fake registry, for every insecure flag."""
+def auth_file(tmp_path: Path) -> Path:
+    """Path for an auth file in tmp_path (not created), so tests never read the real one."""
+    return tmp_path / "auth.json"
+
+
+@pytest.fixture
+def client(registry: FakeRegistry, auth_file: Path) -> RegistryClient:
+    """A RegistryClient backed by the fake registry for every host, using auth_file."""
 
     def factory(insecure: bool) -> FakeRegistry:
         registry.insecure = insecure
         return registry
 
-    return RegistryClient(registry_factory=factory)
+    return RegistryClient(registry_factory=factory, auth_file=auth_file)
 
 
 def _make_tar(files: Mapping[str, bytes]) -> bytes:
