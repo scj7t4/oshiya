@@ -130,6 +130,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="lockfile to resolve versions from (default: oshiya-lock.json next to the config, "
         "if there is one)",
     )
+    build.add_argument(
+        "--keep-on-failure",
+        action="store_true",
+        help="when a feature fails to install, keep the working container and the "
+        "intermediate images (instead of removing them) so the failure can be inspected; "
+        "the log says how to inspect and remove them",
+    )
     build.add_argument("--authfile", type=Path, help=authfile_help)
     build.set_defaults(handler=_build)
 
@@ -286,7 +293,7 @@ def _build(args: argparse.Namespace) -> int:
     # The extracted features are copied into the container, so they must outlive resolution.
     with tempfile.TemporaryDirectory(prefix="oshiya-build-") as work_dir:
         _, config, resolution, _ = _resolve_config(args, Path(work_dir), use_lockfile=True)
-        build_image(config, resolution, args.buildah, args.tag, args.authfile)
+        build_image(config, resolution, args.buildah, args.tag, args.authfile, args.keep_on_failure)
     return 0
 
 

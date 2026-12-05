@@ -45,8 +45,13 @@ devcontainer CLI would produce.
 - `oshiya build -t TAG [PATH]`: resolves exactly as `inspect` does (lockfile included),
   then `oshiya/build/` drives buildah: `from`, then per feature in install order a
   `config --env` (its `containerEnv`, `${VAR}` expanded), a `copy` and one `run` of
-  `install.sh` (options and `_REMOTE_USER` etc. as env vars, folder removed afterwards),
-  then `config --label devcontainer.metadata=...` (appended to the base image's) and `commit`.
+  `install.sh` (options and `_REMOTE_USER` etc. as env vars, folder removed afterwards)
+  and, for all but the last feature, an untagged `commit` plus a new `from` that image, so
+  each feature is one layer (the intermediate images are `rmi`'d at the end, also on failure,
+  unless `--keep-on-failure`: then the container, images and failed feature folder stay and the
+  log gives the commands to inspect and remove them),
+  then `config --label devcontainer.metadata=...` (appended to the base image's), `config --label
+  oshiya.version=<installed version>` (replacing any from the base image) and `commit`.
   Env vars come from `resolve/options.py`. Unit tests use a fake subprocess runner
 - `remoteUser` / `containerUser`, as far as they affect feature install
   (`_REMOTE_USER`, `_CONTAINER_USER` and related env vars). Both are in the config model;
@@ -110,7 +115,7 @@ poetry run oshiya login ghcr.io -u USER   # save registry credentials (prompts)
 poetry run oshiya logout ghcr.io          # forget them
 poetry run oshiya lock [PATH] [-o FILE]  # write oshiya-lock.json next to the config (or to FILE)
 poetry run oshiya inspect [PATH] [-l LOCKFILE]  # feature tree and install order (default .devcontainer/oshiya.json)
-poetry run oshiya build -t TAG [PATH] [-l LOCKFILE]  # build the image with buildah
+poetry run oshiya build -t TAG [PATH] [-l LOCKFILE] [--keep-on-failure]  # build the image with buildah
 ```
 
 ## Conventions

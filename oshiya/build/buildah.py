@@ -79,8 +79,15 @@ class Buildah:
             raise BuildahError(f"cannot read the image config of {container}: {error}") from error
         return config if isinstance(config, dict) else {}
 
-    def commit(self, container: str, tag: str) -> None:
-        self._call("commit", container, tag, capture=True)
+    def commit(self, container: str, tag: str | None = None) -> str:
+        """Commit ``container`` as a new image (one new layer); return the image ID.
+
+        Without ``tag`` the image is left untagged, so it can only be reached by its ID.
+        """
+        return self._call("commit", container, *([tag] if tag else []), capture=True).strip()
+
+    def remove_image(self, image: str) -> None:
+        self._call("rmi", image, capture=True)
 
     def remove(self, container: str) -> None:
         self._call("rm", container, capture=True)

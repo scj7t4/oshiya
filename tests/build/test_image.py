@@ -1,11 +1,13 @@
 import json
+import logging
+from importlib import metadata
 from pathlib import Path
 
 import pytest
 
 from oshiya.build import BuildError, build_image, expand_env
 from oshiya.build.buildah import Buildah
-from oshiya.build.image import resolve_users
+from oshiya.build.image import VERSION_LABEL, oshiya_version, resolve_users
 from oshiya.parse import DevContainerConfig
 from oshiya.resolve import LABEL_NAME, resolve_features
 from tests.build.conftest import FakeBuildah
@@ -47,7 +49,7 @@ def test_expand_env_replaces_both_variable_forms_and_blanks_unknown_ones() -> No
     assert result == "/opt/x:/bin:/bin:"
 
 
-def test_each_feature_gets_its_own_copy_and_run_in_install_order(
+def test_each_feature_becomes_its_own_layer_in_install_order(
     tmp_path: Path, buildah: Buildah, fake: FakeBuildah
 ) -> None:
     """
@@ -58,9 +60,10 @@ def test_each_feature_gets_its_own_copy_and_run_in_install_order(
     Steps:
     1. Build the image tagged "out:1".
     Post Conditions:
-    - Buildah is called to create the container, inspect it, then copy and run for lib,
-      then copy and run for app, then the label config, then commit as "out:1", then
-      remove the container.
+    - "lib" is copied and run in the first container, which is committed untagged and
+      replaced by a container from that image; "app" is then copied and run there.
+    - The label is set and the final commit is tagged "out:1" on the second container.
+    - The second container, then the intermediate image, are removed.
     - The run for app is as root and carries ENABLE_X=true, FLAVOR, and the user variables.
     """
     # Arrange
@@ -80,16 +83,76 @@ def test_each_feature_gets_its_own_copy_and_run_in_install_order(
 
     # Assert
     assert fake.subcommands() == [
-        "from", "inspect", "copy", "run", "copy", "run", "config", "commit", "rm",
+        "from", "inspect", "copy", "run", "commit", "rm", "from",
+        "copy", "run", "config", "config", "commit", "rm", "rmi",
     ]  # fmt: skip
-    app_run = fake.calls[5]
+    assert fake.calls[2][2:4] == ["ctr-1", str(tmp_path / "lib")]
+    assert fake.calls[4] == ["buildah", "commit", "ctr-1"]
+    assert fake.calls[5] == ["buildah", "rm", "ctr-1"]
+    assert fake.calls[6] == ["buildah", "from", "img-1"]
+    assert fake.calls[7][2:4] == ["ctr-2", str(tmp_path / "app")]
+    app_run = fake.calls[8]
     assert "ENABLE_X=true" in app_run
     assert "FLAVOR=tea" in app_run
     assert "_REMOTE_USER=root" in app_run
     assert "_CONTAINER_USER=root" in app_run
     assert app_run[2:4] == ["--user", "root"]
-    assert fake.calls[2][2:4] == ["ctr-1", str(tmp_path / "lib")]
-    assert fake.calls[7] == ["buildah", "commit", "ctr-1", "out:1"]
+    assert fake.calls[11] == ["buildah", "commit", "ctr-2", "out:1"]
+    assert fake.calls[12] == ["buildah", "rm", "ctr-2"]
+    assert fake.calls[13] == ["buildah", "rmi", "img-1"]
+
+
+def test_a_single_feature_makes_no_intermediate_image(
+    tmp_path: Path, buildah: Buildah, fake: FakeBuildah
+) -> None:
+    """
+    Preconditions:
+    - One local feature.
+    Steps:
+    1. Build the image tagged "out:1".
+    Post Conditions:
+    - There is exactly one commit, tagged, and no image is removed.
+    """
+    # Arrange
+    _feature(tmp_path, "app", {})
+    config, resolution = _resolve(tmp_path, {"./app": {}})
+
+    # Act
+    build_image(config, resolution, buildah, "out:1")
+
+    # Assert
+    assert fake.subcommands() == [
+        "from", "inspect", "copy", "run", "config", "config", "commit", "rm",
+    ]  # fmt: skip
+    assert fake.calls[6] == ["buildah", "commit", "ctr-1", "out:1"]
+
+
+def test_a_failure_in_a_later_feature_removes_the_container_and_earlier_layers(
+    tmp_path: Path, buildah: Buildah, fake: FakeBuildah
+) -> None:
+    """
+    Preconditions:
+    - Local feature "app" depends on "lib"; the fake buildah fails the second "run".
+    Steps:
+    1. Build the image.
+    Post Conditions:
+    - BuildError names "app"; no tagged commit happened; the second container and the
+      intermediate image from "lib" are removed.
+    """
+    # Arrange
+    _feature(tmp_path, "lib", {})
+    _feature(tmp_path, "app", {"dependsOn": {"./lib": {}}})
+    config, resolution = _resolve(tmp_path, {"./app": {}})
+    fake.fail_on_nth = ("run", 2)
+
+    # Act
+    with pytest.raises(BuildError) as raised:
+        build_image(config, resolution, buildah, "out:1")
+
+    # Assert
+    assert "'./app'" in str(raised.value)
+    assert ["buildah", "commit", "ctr-2", "out:1"] not in fake.calls
+    assert fake.calls[-2:] == [["buildah", "rm", "ctr-2"], ["buildah", "rmi", "img-1"]]
 
 
 def test_container_env_is_expanded_and_set_before_that_features_install(
@@ -145,6 +208,57 @@ def test_metadata_label_is_appended_to_the_base_images_label(
     assert fake.subcommands().index("config") < fake.subcommands().index("commit")
 
 
+def test_the_image_is_labelled_with_the_oshiya_version_replacing_the_base_images(
+    tmp_path: Path, buildah: Buildah, fake: FakeBuildah, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    Preconditions:
+    - The installed oshiya version is "9.9.9"; the base image already carries an
+      oshiya.version label "0.0.1" from an earlier build.
+    Steps:
+    1. Build an image with one feature and two features.
+    Post Conditions:
+    - Exactly one "--label oshiya.version=9.9.9" is set, on the last container, before the
+      tagged commit; the intermediate commit does not carry it.
+    """
+    # Arrange
+    monkeypatch.setattr("oshiya.build.image.oshiya_version", lambda: "9.9.9")
+    fake.image_config = {"Labels": {VERSION_LABEL: "0.0.1"}}
+    _feature(tmp_path, "lib", {})
+    _feature(tmp_path, "app", {"dependsOn": {"./lib": {}}})
+    config, resolution = _resolve(tmp_path, {"./app": {}})
+
+    # Act
+    build_image(config, resolution, buildah, "out:1")
+
+    # Assert
+    labelled = [i for i, c in enumerate(fake.calls) if f"{VERSION_LABEL}=9.9.9" in c]
+    assert len(labelled) == 1
+    assert fake.calls[labelled[0]] == [
+        "buildah", "config", "--label", f"{VERSION_LABEL}=9.9.9", "ctr-2",
+    ]  # fmt: skip
+    assert labelled[0] < fake.calls.index(["buildah", "commit", "ctr-2", "out:1"])
+    assert labelled[0] > fake.calls.index(["buildah", "commit", "ctr-1"])
+
+
+def test_oshiya_version_is_the_installed_package_version() -> None:
+    """
+    Preconditions:
+    - oshiya is installed (as it is in the test environment).
+    Steps:
+    1. Ask for the version.
+    Post Conditions:
+    - It equals the version importlib.metadata reports.
+    """
+    # Arrange: handled by the installed package
+
+    # Act
+    version = oshiya_version()
+
+    # Assert
+    assert version == metadata.version("oshiya")
+
+
 def test_a_failed_install_names_the_feature_and_still_removes_the_container(
     tmp_path: Path, buildah: Buildah, fake: FakeBuildah
 ) -> None:
@@ -171,6 +285,63 @@ def test_a_failed_install_names_the_feature_and_still_removes_the_container(
     assert "exit code 3" in str(raised.value)
     assert "commit" not in fake.subcommands()
     assert fake.subcommands()[-1] == "rm"
+
+
+def test_keep_on_failure_leaves_the_container_and_layers_and_says_how_to_remove_them(
+    tmp_path: Path, buildah: Buildah, fake: FakeBuildah, caplog: pytest.LogCaptureFixture
+) -> None:
+    """
+    Preconditions:
+    - Local feature "app" depends on "lib"; the fake buildah fails the second "run".
+    Steps:
+    1. Build the image with keep_on_failure set.
+    Post Conditions:
+    - BuildError names "app"; neither the container nor the intermediate image is removed.
+    - The log names ctr-2 and img-1 and the buildah commands to inspect and remove them.
+    - Both installs were told to keep a failed feature's folder.
+    """
+    # Arrange
+    _feature(tmp_path, "lib", {})
+    _feature(tmp_path, "app", {"dependsOn": {"./lib": {}}})
+    config, resolution = _resolve(tmp_path, {"./app": {}})
+    fake.fail_on_nth = ("run", 2)
+
+    # Act
+    with caplog.at_level(logging.ERROR), pytest.raises(BuildError) as raised:
+        build_image(config, resolution, buildah, "out:1", keep_on_failure=True)
+
+    # Assert
+    assert "'./app'" in str(raised.value)
+    assert "rm" not in fake.subcommands()[-3:]
+    assert fake.subcommands().count("rmi") == 0
+    assert fake.subcommands().count("rm") == 1  # only the checkpoint's, for ctr-1
+    assert "buildah run ctr-2 -- /bin/sh" in caplog.text
+    assert "buildah rm ctr-2; buildah rmi img-1" in caplog.text
+    runs = [c for c in fake.calls if c[1] == "run"]
+    assert all(call[-1] == "keep" for call in runs)
+
+
+def test_keep_on_failure_still_cleans_up_after_a_successful_build(
+    tmp_path: Path, buildah: Buildah, fake: FakeBuildah
+) -> None:
+    """
+    Preconditions:
+    - Local feature "app" depends on "lib"; every buildah call succeeds.
+    Steps:
+    1. Build the image with keep_on_failure set.
+    Post Conditions:
+    - The final container and the intermediate image are removed as usual.
+    """
+    # Arrange
+    _feature(tmp_path, "lib", {})
+    _feature(tmp_path, "app", {"dependsOn": {"./lib": {}}})
+    config, resolution = _resolve(tmp_path, {"./app": {}})
+
+    # Act
+    build_image(config, resolution, buildah, "out:1", keep_on_failure=True)
+
+    # Assert
+    assert fake.calls[-2:] == [["buildah", "rm", "ctr-2"], ["buildah", "rmi", "img-1"]]
 
 
 def test_a_feature_without_install_script_fails_before_buildah_starts(

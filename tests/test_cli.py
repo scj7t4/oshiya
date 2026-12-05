@@ -485,9 +485,9 @@ def test_build_installs_features_and_commits_the_tag(tmp_path: Path) -> None:
     assert code == 0
     assert fake.calls[0] == ["buildah", "from", "--authfile", str(auth_file), "debian"]
     assert fake.subcommands() == [
-        "from", "inspect", "copy", "run", "config", "commit", "rm",
+        "from", "inspect", "copy", "run", "config", "config", "commit", "rm",
     ]  # fmt: skip
-    assert fake.calls[5] == ["buildah", "commit", "ctr-1", "out:1"]
+    assert fake.calls[6] == ["buildah", "commit", "ctr-1", "out:1"]
 
 
 def test_build_reports_a_buildah_failure_as_an_error(
@@ -513,3 +513,28 @@ def test_build_reports_a_buildah_failure_as_an_error(
     # Assert
     assert code == 1
     assert "buildah from failed" in caplog.text
+
+
+def test_build_passes_keep_on_failure_to_the_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    Preconditions:
+    - A config lists the local feature "./app"; build_image is replaced by a recorder.
+    Steps:
+    1. Run "build <config> -t out:1 --keep-on-failure", then the same without the flag.
+    Post Conditions:
+    - The recorder saw keep_on_failure True for the first run and False for the second.
+    """
+    # Arrange
+    config = _write_features(tmp_path, {"app": {}})
+    (config.parent / "app" / "install.sh").write_text("#!/bin/sh\n")
+    seen: list[bool] = []
+    monkeypatch.setattr(cli, "build_image", lambda *args: seen.append(args[-1]))
+
+    # Act
+    cli.run(["build", str(config), "-t", "out:1", "--keep-on-failure"])
+    cli.run(["build", str(config), "-t", "out:1"])
+
+    # Assert
+    assert seen == [True, False]

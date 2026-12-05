@@ -115,17 +115,34 @@ oshiya inspect path/to/oshiya.json -l path/to/oshiya-lock.json
 
 Resolves the features exactly as `inspect` does (lockfile included), then uses buildah to
 start from the base image, install each feature in order with its own `install.sh` run,
-and commit the result as `TAG`. The `devcontainer.metadata` label is added to the image,
-after any label already on the base image.
+and commit the result as `TAG`. Each feature becomes one layer on top of the base image.
+The untagged images used to make the layers are removed when the build ends, whether it
+succeeds or fails. The `devcontainer.metadata` label is added to the image, after any
+label already on the base image.
 
 | Option | Description |
 | --- | --- |
 | `-t`, `--tag TAG` | Name for the image, e.g. `myimage:1`. Required. |
 | `-l`, `--lockfile LOCKFILE` | As for `inspect`. |
+| `--keep-on-failure` | If a feature fails to install, keep the working container and the intermediate images, and the failed feature's folder, instead of removing them. |
 
 ```bash
 oshiya build -t myimage:latest
+oshiya build -t myimage:latest --keep-on-failure
 ```
+
+By default a failed build removes everything it created. With `--keep-on-failure` the log
+lists what was kept, and the commands to look inside and to remove it afterwards:
+
+```text
+Inspect: buildah run <container> -- /bin/sh
+Remove:  buildah rm <container>; buildah rmi <images>
+```
+
+The container holds the state at the failure, with the failed feature's files in
+`/tmp/oshiya-feature-N` (N is its position in the install order), so you can run its
+`install.sh` by hand. The last intermediate image is the state before the failed feature.
+Nothing is kept when the build succeeds.
 
 buildah's isolation and storage driver come from `BUILDAH_ISOLATION` and `STORAGE_DRIVER`.
 
