@@ -1,11 +1,17 @@
 import json
+import logging
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
 import pytest
 
 from oshiya.parse import DevContainerConfig
-from oshiya.resolve import FeatureMetadataError, FeatureOrderError, resolve_install_order
+from oshiya.resolve import (
+    FeatureFetchError,
+    FeatureMetadataError,
+    FeatureOrderError,
+    resolve_install_order,
+)
 
 PREFIX = "ghcr.io/o/r"
 
@@ -109,7 +115,7 @@ def test_resolve_honours_installs_after_and_override(
 ) -> None:
     """
     Preconditions:
-    - "a" installs after "z" (a tagged ref is not needed for installsAfter).
+    - "a" installs after "z", given without a tag (so the "latest" tag is fetched).
     - "m" has no edges; the override lists "m" first.
     Steps:
     1. Resolve the install order.
@@ -117,7 +123,7 @@ def test_resolve_honours_installs_after_and_override(
     - "m" comes first (override), then "z", then "a" (installsAfter).
     """
     # Arrange
-    z = serve(registry, make_tar, "z")
+    z = serve(registry, make_tar, "z", tag="latest")
     a = serve(registry, make_tar, "a", installsAfter=[f"{PREFIX}/z"])
     m = serve(registry, make_tar, "m")
     config = DevContainerConfig(
@@ -202,3 +208,110 @@ def test_resolve_rejects_bad_installs_after_entry(
     with pytest.raises(FeatureMetadataError, match="'node'") as excinfo:
         resolve_install_order(config, tmp_path, tmp_path / "work", client)
     assert a in str(excinfo.value)
+
+
+def test_resolve_matches_installs_after_through_renamed_target(
+    registry, client, make_tar: MakeTar, tmp_path: Path
+) -> None:
+    """
+    Preconditions:
+    - "a" installs after "old". "old" is still published but says its currentId is "new".
+    - The user installs "new" and "a" ("a" sorts first alphabetically).
+    Steps:
+    1. Resolve the install order.
+    Post Conditions:
+    - "new" is installed before "a", matched through the target's currentId.
+    """
+    # Arrange
+    serve(registry, make_tar, "old", tag="latest", currentId="new", legacyIds=["old"])
+    new = serve(registry, make_tar, "new", legacyIds=["old"])
+    a = serve(registry, make_tar, "a", installsAfter=[f"{PREFIX}/old"])
+    config = DevContainerConfig(image="debian", features={a: {}, new: {}})
+
+    # Act
+    resolved = resolve_install_order(config, tmp_path, tmp_path / "work", client)
+
+    # Assert
+    assert ids(resolved) == ["new", "a"]
+
+
+def test_resolve_does_not_use_aliases_for_override_entries(
+    registry, client, make_tar: MakeTar, tmp_path: Path
+) -> None:
+    """
+    Preconditions:
+    - The override names "old", which is published with currentId "new".
+    - The user installs "new" and "a"; "a" sorts first.
+    Steps:
+    1. Resolve the install order.
+    Post Conditions:
+    - The override does not match "new" (the CLI matches overrides on the exact
+      resource), so the order is the default one.
+    """
+    # Arrange
+    serve(registry, make_tar, "old", tag="latest", currentId="new")
+    new = serve(registry, make_tar, "new")
+    a = serve(registry, make_tar, "a")
+    config = DevContainerConfig(
+        image="debian",
+        features={new: {}, a: {}},
+        overrideFeatureInstallOrder=[f"{PREFIX}/old"],
+    )
+
+    # Act
+    resolved = resolve_install_order(config, tmp_path, tmp_path / "work", client)
+
+    # Assert
+    assert ids(resolved) == ["a", "new"]
+
+
+def test_resolve_reports_unfetchable_installs_after_target(
+    registry, client, make_tar: MakeTar, tmp_path: Path
+) -> None:
+    """
+    Preconditions:
+    - "a" installs after a feature the registry does not serve.
+    Steps:
+    1. Resolve the install order.
+    Post Conditions:
+    - FeatureFetchError names both the feature and the missing target.
+    """
+    # Arrange
+    a = serve(registry, make_tar, "a", installsAfter=[f"{PREFIX}/gone"])
+    config = DevContainerConfig(image="debian", features={a: {}})
+
+    # Act / Assert
+    with pytest.raises(FeatureFetchError, match="installsAfter") as excinfo:
+        resolve_install_order(config, tmp_path, tmp_path / "work", client)
+    assert a in str(excinfo.value)
+    assert f"{PREFIX}/gone" in str(excinfo.value)
+
+
+def test_resolve_warns_about_installed_deprecated_feature_only(
+    registry, client, make_tar: MakeTar, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """
+    Preconditions:
+    - "old" is marked deprecated; "fine" is not.
+    - The user installs "old" and "fine". "fine" also lists a deprecated feature
+      in installsAfter that is not installed.
+    Steps:
+    1. Resolve the install order.
+    Post Conditions:
+    - One warning names the installed deprecated feature.
+    - The installsAfter-only target (fetched just to read its ids) is not warned about.
+    """
+    # Arrange
+    old = serve(registry, make_tar, "old", deprecated=True)
+    serve(registry, make_tar, "ghost", tag="latest", deprecated=True)
+    fine = serve(registry, make_tar, "fine", installsAfter=[f"{PREFIX}/ghost"])
+    config = DevContainerConfig(image="debian", features={old: {}, fine: {}})
+
+    # Act
+    with caplog.at_level(logging.WARNING):
+        resolve_install_order(config, tmp_path, tmp_path / "work", client)
+
+    # Assert
+    warnings = [r.getMessage() for r in caplog.records if "deprecated" in r.getMessage()]
+    assert len(warnings) == 1
+    assert old in warnings[0]

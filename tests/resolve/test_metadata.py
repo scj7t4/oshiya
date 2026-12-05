@@ -3,10 +3,11 @@ from pathlib import Path
 
 import pytest
 
-from oshiya.resolve import FeatureMetadataError, read_metadata
+from oshiya.resolve import FeatureMetadataError, feature_aliases, read_metadata
 
 
 def write(tmp_path: Path, text: str) -> Path:
+    tmp_path.mkdir(parents=True, exist_ok=True)
     (tmp_path / "devcontainer-feature.json").write_text(text)
     return tmp_path
 
@@ -51,21 +52,21 @@ def test_read_metadata_warns_about_unsupported_keys(
 ) -> None:
     """
     Preconditions:
-    - Metadata with a descriptive key ("name") and an unsupported one ("legacyIds").
+    - Metadata with a descriptive key ("name") and an unsupported one ("madeUp").
     Steps:
     1. Read the metadata.
     Post Conditions:
-    - A warning names "legacyIds" and the feature; nothing is said about "name".
+    - A warning names "madeUp" and the feature; nothing is said about "name".
     """
     # Arrange
-    feature_dir = write(tmp_path, '{"name": "Feat", "legacyIds": ["old"]}')
+    feature_dir = write(tmp_path, '{"name": "Feat", "madeUp": 1}')
 
     # Act
     with caplog.at_level(logging.WARNING):
         read_metadata(feature_dir, "./feat")
 
     # Assert
-    assert "'legacyIds'" in caplog.text
+    assert "'madeUp'" in caplog.text
     assert "'./feat'" in caplog.text
     assert "'name'" not in caplog.text
 
@@ -97,13 +98,37 @@ def test_read_metadata_rejects_bad_metadata(tmp_path: Path, text: str, message: 
     assert "'./feat'" in str(excinfo.value)
 
 
+def test_feature_aliases_lists_current_id_then_legacy_ids(tmp_path: Path) -> None:
+    """
+    Preconditions:
+    - Metadata with id "new-name", currentId absent, and legacyIds ["old"].
+    - Metadata with currentId "cur" as well.
+    Steps:
+    1. Read each and ask for its aliases.
+    Post Conditions:
+    - currentId (else id) comes first, then the legacy ids; no warning is needed
+      for either key.
+    """
+    # Arrange
+    plain = write(tmp_path / "plain", '{"id": "new-name", "legacyIds": ["old"]}')
+    renamed = write(tmp_path / "renamed", '{"id": "x", "currentId": "cur", "legacyIds": ["old"]}')
+
+    # Act
+    plain_aliases = feature_aliases(read_metadata(plain, "plain"))
+    renamed_aliases = feature_aliases(read_metadata(renamed, "renamed"))
+
+    # Assert
+    assert plain_aliases == ["new-name", "old"]
+    assert renamed_aliases == ["cur", "old"]
+
+
 def test_read_metadata_keeps_label_properties_without_warning(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     """
     Preconditions:
     - Metadata with runtime keys (mounts, privileged, capAdd) and a key that is not
-      carried (legacyIds).
+      carried (madeUp).
     Steps:
     1. Read the metadata.
     Post Conditions:
@@ -114,7 +139,7 @@ def test_read_metadata_keeps_label_properties_without_warning(
     feature_dir = write(
         tmp_path,
         '{"mounts": [{"source": "s", "target": "/t", "type": "volume"}],'
-        ' "privileged": true, "capAdd": ["SYS_PTRACE"], "legacyIds": ["old"]}',
+        ' "privileged": true, "capAdd": ["SYS_PTRACE"], "madeUp": 1}',
     )
 
     # Act
@@ -127,5 +152,33 @@ def test_read_metadata_keeps_label_properties_without_warning(
         "privileged": True,
         "capAdd": ["SYS_PTRACE"],
     }
-    assert "'legacyIds'" in caplog.text
+    assert "'madeUp'" in caplog.text
     assert "'mounts'" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [('{"deprecated": true}', True), ('{"deprecated": false}', False), ("{}", False)],
+)
+def test_read_metadata_parses_deprecated(
+    tmp_path: Path, text: str, expected: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    """
+    Preconditions:
+    - Metadata that sets deprecated to true, to false, or leaves it out.
+    Steps:
+    1. Read the metadata.
+    Post Conditions:
+    - deprecated is the given value, false when absent, and the reader itself
+      logs no warning (the graph builder warns when the feature is installed).
+    """
+    # Arrange
+    feature_dir = write(tmp_path, text)
+
+    # Act
+    with caplog.at_level(logging.WARNING):
+        metadata = read_metadata(feature_dir, "./feat")
+
+    # Assert
+    assert metadata.deprecated is expected
+    assert caplog.text == ""

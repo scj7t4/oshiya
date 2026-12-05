@@ -16,12 +16,18 @@ from pathlib import Path
 
 from oshiya.parse import DevContainerConfig
 from oshiya.parse.models import FeatureOptions
-from oshiya.resolve.fetch import FetchedFeature, fetch_feature
-from oshiya.resolve.metadata import FeatureMetadata, FeatureMetadataError, read_metadata
-from oshiya.resolve.oci import RegistryClient
+from oshiya.resolve.fetch import FeatureFetchError, FetchedFeature, fetch_feature
+from oshiya.resolve.metadata import (
+    FeatureMetadata,
+    FeatureMetadataError,
+    feature_aliases,
+    read_metadata,
+)
+from oshiya.resolve.oci import RegistryClient, RegistryError
 from oshiya.resolve.order import (
     NodeId,
     OrderNode,
+    SoftDep,
     compute_install_order,
     normalize_resource,
     options_key,
@@ -100,6 +106,10 @@ class _Walker:
             provisional, depends_on=depends_on, installs_after=installs_after
         )
         self.features[node_id] = ResolvedFeature(fetched, metadata, options, node)
+        if metadata.deprecated:
+            logger.warning(
+                "feature %r is deprecated and will no longer receive updates or support", raw
+            )
         return node_id
 
     def _fetch(self, ref: FeatureRef) -> FetchedFeature:
@@ -107,10 +117,27 @@ class _Walker:
             self._fetched[ref] = fetch_feature(ref, self._work_dir, self._client)
         return self._fetched[ref]
 
-    def _soft_dep(self, entry: str, owner: str) -> str:
+    def _soft_dep(self, entry: str, owner: str) -> SoftDep:
+        """The resources that satisfy one installsAfter entry.
+
+        Like the CLI, an OCI target is fetched to read its ids, so a target that was
+        renamed still matches the new (or an older) name in the same namespace.
+        Overrides do not do this: they match the exact resource only.
+        """
         try:
-            return normalize_resource(entry, self._config_dir)
+            ref = parse_feature_ref(entry, self._config_dir)
         except FeatureRefError as error:
             raise FeatureMetadataError(
                 f"feature {owner!r}: bad installsAfter entry: {error}"
             ) from error
+        if not isinstance(ref, OciFeatureRef):
+            return frozenset({ref.resource})
+        try:
+            fetched = self._fetch(ref)
+        except (FeatureFetchError, RegistryError) as error:
+            raise FeatureFetchError(
+                f"feature {owner!r}: installsAfter {entry!r} could not be fetched: {error}"
+            ) from error
+        prefix = ref.resource.rsplit("/", 1)[0]
+        aliases = feature_aliases(read_metadata(fetched.path, entry))
+        return frozenset({ref.resource, *(f"{prefix}/{alias.lower()}" for alias in aliases)})

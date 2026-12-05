@@ -69,7 +69,7 @@ def test_installs_after_orders_only_when_target_is_present() -> None:
     """
     # Arrange
     z = node("z")
-    a = node("a", installs_after=(z.resource, "ghcr.io/o/missing"))
+    a = node("a", installs_after=(frozenset({z.resource}), frozenset({"ghcr.io/o/missing"})))
 
     # Act
     order = compute_install_order([a, z])
@@ -89,13 +89,35 @@ def test_installs_after_ignores_version_of_target() -> None:
     """
     # Arrange
     z = node("z", version="2")
-    a = node("a", installs_after=(z.resource,))
+    a = node("a", installs_after=(frozenset({z.resource}),))
 
     # Act
     order = compute_install_order([a, z])
 
     # Assert
     assert names(order) == ["z", "a"]
+
+
+def test_installs_after_is_satisfied_by_any_resource_in_the_set() -> None:
+    """
+    Preconditions:
+    - "a" installs after a target known under two resources (its old and new name).
+    - Only the feature under the new name is in the graph.
+    Steps:
+    1. Compute the install order.
+    Post Conditions:
+    - The feature under the new name is installed before "a", though "a" is
+      alphabetically first.
+    """
+    # Arrange
+    new = node("new")
+    a = node("a", installs_after=(frozenset({"ghcr.io/o/old", new.resource}),))
+
+    # Act
+    order = compute_install_order([a, new])
+
+    # Assert
+    assert names(order) == ["new", "a"]
 
 
 def test_override_gives_earlier_entries_priority() -> None:
@@ -227,8 +249,8 @@ def test_installs_after_cycle_raises() -> None:
     - FeatureOrderError is raised.
     """
     # Arrange
-    a = node("a", installs_after=("ghcr.io/o/b",))
-    b = node("b", installs_after=("ghcr.io/o/a",))
+    a = node("a", installs_after=(frozenset({"ghcr.io/o/b"}),))
+    b = node("b", installs_after=(frozenset({"ghcr.io/o/a"}),))
 
     # Act / Assert
     with pytest.raises(FeatureOrderError, match="circular"):

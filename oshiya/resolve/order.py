@@ -8,14 +8,18 @@ Rules:
 
 - ``dependsOn`` is a hard edge to a specific feature (same artifact and options).
 - ``installsAfter`` is a soft edge matched on the version-free resource only. It is
-  dropped when nothing in the graph matches.
+  dropped when nothing in the graph matches. Each entry is a ``SoftDep``: the set of
+  resources that satisfy it, which is the target's own resource plus its ids
+  (``currentId``/``id`` and ``legacyIds``) in the same registry and namespace.
 - ``overrideFeatureInstallOrder`` gives the first entry the highest priority
-  (``len - index``). Priority never lets a feature jump ahead of its dependencies.
+  (``len - index``). Entries match the exact resource only, with no ids, as in the CLI.
+  Priority never lets a feature jump ahead of its dependencies.
 - Installs run in rounds. Each round takes the features whose edges are all
   satisfied, keeps only those at the highest priority, and sorts them by resource,
   tag, then options so the result is stable.
 
-Not implemented: ``legacyIds`` aliases.
+Not implemented: the CLI also treats two nodes as the same feature when their ids
+overlap through ``legacyIds``; here only the same artifact and options are equal.
 """
 
 import logging
@@ -29,6 +33,7 @@ from oshiya.resolve.refs import parse_feature_ref
 logger = logging.getLogger(__name__)
 
 type NodeId = tuple[str, str, tuple[tuple[str, str], ...]]
+type SoftDep = frozenset[str]  # resources that satisfy one installsAfter entry
 
 
 class FeatureOrderError(Exception):
@@ -49,7 +54,7 @@ class OrderNode:
     ``resource`` is the version-free reference (``registry/repo/id`` or an absolute
     local path). ``version`` is the tag or digest as written, ``digest`` the resolved
     manifest digest when known. ``depends_on`` holds the ``node_id`` of each hard
-    dependency; ``installs_after`` holds soft-dependency resources.
+    dependency; ``installs_after`` holds one ``SoftDep`` per soft dependency.
     """
 
     resource: str
@@ -57,7 +62,7 @@ class OrderNode:
     options: FeatureOptions = field(default_factory=dict, hash=False)
     digest: str | None = None
     depends_on: tuple[NodeId, ...] = ()
-    installs_after: tuple[str, ...] = ()
+    installs_after: tuple[SoftDep, ...] = ()
 
     @property
     def node_id(self) -> NodeId:
@@ -109,7 +114,7 @@ def compute_install_order(
             n
             for n in worklist
             if all(d in installed_ids for d in n.depends_on)
-            and all(r in installed_resources for r in soft[n.node_id])
+            and all(dep & installed_resources for dep in soft[n.node_id])
         ]
         if not ready:
             remaining = ", ".join(n.label for n in worklist)
@@ -124,14 +129,16 @@ def compute_install_order(
     return order
 
 
-def _present_soft_deps(node: OrderNode, resources: set[str]) -> tuple[str, ...]:
+def _present_soft_deps(node: OrderNode, resources: set[str]) -> tuple[SoftDep, ...]:
     kept = []
-    for resource in node.installs_after:
-        if resource in resources:
-            kept.append(resource)
+    for dep in node.installs_after:
+        if dep & resources:
+            kept.append(dep)
         else:
             logger.info(
-                "installsAfter %r of %s is not being installed; ignoring", resource, node.label
+                "installsAfter %s of %s is not being installed; ignoring",
+                " / ".join(sorted(dep)),
+                node.label,
             )
     return tuple(kept)
 

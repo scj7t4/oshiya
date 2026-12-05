@@ -1,8 +1,10 @@
 """Read ``devcontainer-feature.json``.
 
 The file is JSONC. We use ``options``, ``containerEnv``, ``dependsOn`` and
-``installsAfter``. The runtime keys in ``LABEL_KEYS`` (``mounts``, ``privileged``,
-...) are kept as ``label_properties``, to go into the image's
+``installsAfter``, plus ``currentId`` and ``legacyIds`` (other names the feature is
+known by, used to match ``installsAfter`` entries) and ``deprecated`` (the graph
+builder warns when a deprecated feature is installed). The runtime keys in ``LABEL_KEYS``
+(``mounts``, ``privileged``, ...) are kept as ``label_properties``, to go into the image's
 ``devcontainer.metadata`` label. Keys that only describe the feature (``name``,
 ``description``, ...) are accepted quietly. Any other key is logged as a warning and
 ignored, because the image may then differ from what the devcontainer CLI builds.
@@ -36,7 +38,19 @@ LABEL_KEYS = (
     "mounts",
     "customizations",
 )
-_USED_KEYS = frozenset({"id", "version", "options", "containerEnv", "dependsOn", "installsAfter"})
+_USED_KEYS = frozenset(
+    {
+        "id",
+        "version",
+        "options",
+        "containerEnv",
+        "dependsOn",
+        "installsAfter",
+        "currentId",
+        "legacyIds",
+        "deprecated",
+    }
+)
 _INFORMATIONAL_KEYS = frozenset(
     {"name", "description", "documentationURL", "licenseURL", "keywords", "$schema"}
 )
@@ -68,8 +82,17 @@ class FeatureMetadata(BaseModel):
     container_env: dict[str, str] = Field(default_factory=dict, alias="containerEnv")
     depends_on: dict[str, FeatureOptions] = Field(default_factory=dict, alias="dependsOn")
     installs_after: list[str] = Field(default_factory=list, alias="installsAfter")
+    current_id: str | None = Field(default=None, alias="currentId")
+    legacy_ids: list[str] = Field(default_factory=list, alias="legacyIds")
+    deprecated: bool = False
     # Raw values of the LABEL_KEYS present in the file, for the metadata label.
     label_properties: dict[str, Any] = Field(default_factory=dict)
+
+
+def feature_aliases(metadata: FeatureMetadata) -> list[str]:
+    """The ids the feature answers to: ``currentId`` (else ``id``), then ``legacyIds``."""
+    current = metadata.current_id or metadata.id
+    return [*([current] if current else []), *metadata.legacy_ids]
 
 
 def read_metadata(feature_dir: Path, name: str) -> FeatureMetadata:
