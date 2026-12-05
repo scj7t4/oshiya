@@ -39,6 +39,23 @@ jobs:
       - name: Unit tests (no buildah)
         run: poetry run pytest -m "not buildah"
 
+  docker:
+    # Build the Dockerfile and check the CLI starts (nothing is pushed).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          push: false
+          tags: oshiya:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Smoke test
+        run: docker run --rm oshiya:ci --help
+
   integration:
     # Real buildah against a base image pulled from the network.
     runs-on: ubuntu-latest
