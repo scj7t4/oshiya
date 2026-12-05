@@ -50,6 +50,28 @@ Every command that takes `[config]` defaults to `.devcontainer/oshiya.json`. See
 
 Inside a container, buildah may need `BUILDAH_ISOLATION=chroot STORAGE_DRIVER=vfs`.
 
+### Container image
+
+Each tagged release (`vX.Y.Z`) publishes an image with oshiya and buildah installed to
+the GitHub Container Registry, next to the wheel on the
+[releases page](https://github.com/scj7t4/oshiya/releases):
+
+```
+ghcr.io/scj7t4/oshiya:X.Y.Z    # an exact release
+ghcr.io/scj7t4/oshiya:X.Y      # the latest patch of a minor version
+ghcr.io/scj7t4/oshiya:latest   # the latest release
+```
+
+The image is linux/amd64
+only. The entrypoint is `oshiya`, and it sets `BUILDAH_ISOLATION=chroot` and
+`STORAGE_DRIVER=vfs`. For example (building inside a container may need `--privileged` or
+extra capabilities, depending on the host):
+
+```bash
+podman run --rm --privileged -v "$PWD":/workspace ghcr.io/scj7t4/oshiya:latest \
+  build -t my-dev-env
+```
+
 ### Registry credentials
 
 `login` and `logout` manage a containers `auth.json`. Commands that pull features
