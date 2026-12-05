@@ -1,0 +1,16 @@
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+  # Keep the ruff hook rev in step with ruff in poetry.lock (see CLAUDE.md):
+  # when one of these PRs lands, bump the other to the same version.
+  - package-ecosystem: pre-commit
+    directory: /
+    schedule:
+      interval: weekly
