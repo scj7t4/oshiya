@@ -72,6 +72,13 @@ class FakeRegistry:
         self.blobs[digest] = blob
         return digest
 
+    def pin(self, target: str) -> str:
+        """Also serve ``target``'s manifest by digest; return the manifest digest."""
+        body = json.dumps(self.manifests[target], sort_keys=True).encode()
+        digest = f"sha256:{hashlib.sha256(body).hexdigest()}"
+        self.manifests[f"{target.rpartition(':')[0]}@{digest}"] = self.manifests[target]
+        return digest
+
 
 @pytest.fixture
 def registry_type() -> type[FakeRegistry]:

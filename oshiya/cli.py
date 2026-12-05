@@ -19,16 +19,20 @@ from oshiya.auth import (
     store_credentials,
     verify_credentials,
 )
-from oshiya.lock import build_lockfile, lockfile_path, write_lockfile
+from oshiya.lock import build_lockfile, write_lockfile
 from oshiya.parse import parse_devcontainer
 from oshiya.report import format_report
 from oshiya.resolve import (
     FeatureFetchError,
     FeatureMetadataError,
     FeatureOrderError,
+    Lockfile,
+    LockfileError,
     RegistryClient,
     RegistryError,
     Resolution,
+    lockfile_path,
+    read_lockfile,
     resolve_features,
 )
 
@@ -80,6 +84,7 @@ def build_parser() -> argparse.ArgumentParser:
         description=(
             "Fetch every feature listed in the config (and what they depend on), "
             "then print the dependency tree and the install order oshiya would use. "
+            "Features are pulled at the versions in the lockfile when there is one. "
             "Nothing is built."
         ),
     )
@@ -88,6 +93,13 @@ def build_parser() -> argparse.ArgumentParser:
         nargs="?",
         type=Path,
         help=f"path to the config file (default: {DEFAULT_CONFIG_PATH})",
+    )
+    inspect.add_argument(
+        "-l",
+        "--lockfile",
+        type=Path,
+        help="lockfile to resolve versions from (default: oshiya-lock.json next to the config, "
+        "if there is one)",
     )
     inspect.add_argument("--authfile", type=Path, help=authfile_help)
     inspect.set_defaults(handler=_inspect)
@@ -98,7 +110,7 @@ def build_parser() -> argparse.ArgumentParser:
         description=(
             "Fetch every OCI feature listed in the config (and what they depend on) and "
             "write oshiya-lock.json next to the config, in the devcontainer lockfile "
-            "format. The lockfile is not read yet."
+            "format."
         ),
     )
     lock.add_argument(
@@ -147,6 +159,7 @@ def run(
         FeatureFetchError,
         FeatureMetadataError,
         FeatureOrderError,
+        LockfileError,
         RegistryError,
     ) as error:
         logger.error("%s", error)
@@ -188,22 +201,44 @@ def _logout(args: argparse.Namespace) -> int:
 
 
 def _resolve_config(
-    args: argparse.Namespace, prefix: str
+    args: argparse.Namespace, prefix: str, *, use_lockfile: bool = False
 ) -> tuple[Path, Resolution, RegistryClient]:
-    """Parse the config named in ``args`` and resolve its features."""
+    """Parse the config named in ``args`` and resolve its features.
+
+    With ``use_lockfile``, versions come from ``--lockfile``, else from the lockfile next
+    to the config when it exists.
+    """
     config_path = args.config or DEFAULT_CONFIG_PATH
     if not config_path.is_file():
         hint = "" if args.config else "; pass the path of a config file to use another"
         raise ValueError(f"config file not found: {config_path}{hint}")
     config = parse_devcontainer(config_path)
     client = args.registry_client or RegistryClient(auth_file=args.authfile)
+    lockfile = _find_lockfile(args, config_path) if use_lockfile else None
     with tempfile.TemporaryDirectory(prefix=prefix) as work_dir:
-        resolution = resolve_features(config, config_path.resolve().parent, Path(work_dir), client)
+        resolution = resolve_features(
+            config, config_path.resolve().parent, Path(work_dir), client, lockfile
+        )
     return config_path, resolution, client
 
 
+def _find_lockfile(args: argparse.Namespace, config_path: Path) -> Lockfile | None:
+    """The lockfile named by ``--lockfile``, else the one next to the config, else None."""
+    if args.lockfile:
+        if not args.lockfile.is_file():
+            raise ValueError(f"lockfile not found: {args.lockfile}")
+        path = args.lockfile
+    else:
+        path = lockfile_path(config_path)
+        if not path.is_file():
+            logger.info("No lockfile at %s; resolving versions from the registry", path)
+            return None
+    logger.info("Using lockfile %s", path)
+    return read_lockfile(path)
+
+
 def _inspect(args: argparse.Namespace) -> int:
-    _, resolution, _ = _resolve_config(args, "oshiya-inspect-")
+    _, resolution, _ = _resolve_config(args, "oshiya-inspect-", use_lockfile=True)
     args.stdout.write(format_report(resolution))
     return 0
 

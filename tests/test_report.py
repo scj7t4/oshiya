@@ -41,6 +41,8 @@ def test_format_report_prints_nested_dependencies_and_install_order() -> None:
     Steps:
     1. Format the report.
     Post Conditions:
+    - A "Resolved features" block lists all three alphabetically, from the
+      registry.
     - The tree nests each dependency under its dependent, marked dependsOn.
     - The options are shown on the feature that has them.
     - The install order is numbered, dependencies first.
@@ -56,6 +58,11 @@ def test_format_report_prints_nested_dependencies_and_install_order() -> None:
 
     # Assert
     assert report == (
+        "Resolved features:\n"
+        "  ghcr.io/o/r/app:1: (from registry)\n"
+        "  ghcr.io/o/r/base:1: (from registry)\n"
+        "  ghcr.io/o/r/lib:1: (from registry)\n"
+        "\n"
         "Dependency tree:\n"
         "ghcr.io/o/r/app:1 (fast=true, flavor=x)\n"
         "    └── dependsOn: ghcr.io/o/r/lib:1\n"
@@ -90,7 +97,7 @@ def test_format_report_shows_installs_after_only_for_installed_targets() -> None
     report = format_report(resolution)
 
     # Assert
-    tree = report.split("\n\nInstall order:")[0]
+    tree = report.split("\n\nInstall order:")[0].split("\n\n", 1)[1]
     assert tree == (
         "Dependency tree:\n"
         "ghcr.io/o/r/a:1\n"
@@ -122,4 +129,5 @@ def test_format_report_expands_a_shared_dependency_once() -> None:
     # Assert
     assert "    └── dependsOn: ghcr.io/o/r/common:1\n" in report
     assert "    └── dependsOn: ghcr.io/o/r/common:1 (shown above)\n" in report
-    assert report.count("common:1") == 3  # two in the tree, one in the order
+    after_block = report.split("\n\n", 1)[1]
+    assert after_block.count("common:1") == 3  # two in the tree, one in the order

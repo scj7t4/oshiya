@@ -335,6 +335,10 @@ def test_inspect_prints_dependency_tree_and_install_order(tmp_path: Path) -> Non
     # Assert
     assert code == 0
     assert out.getvalue() == (
+        "Resolved features:\n"
+        "  ./app: (local)\n"
+        "  ./lib: (local)\n"
+        "\n"
         "Dependency tree:\n"
         "./app (flavor=x)\n"
         "    └── dependsOn: ./lib\n"

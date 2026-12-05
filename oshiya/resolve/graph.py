@@ -9,6 +9,11 @@ has an effect when a matching feature is in the graph. The result goes to
 
 ``dependsOn`` and ``installsAfter`` keys are read like ``features`` keys, so local
 paths are relative to the folder holding devcontainer.json.
+
+With a lockfile, an OCI feature whose key is in it is pulled by the locked manifest
+digest instead of by the tag in the key. A feature that is not in the lockfile is
+resolved from its tag, with a warning, and a lockfile entry that no feature in the graph
+uses is warned about as stale.
 """
 
 import logging
@@ -18,6 +23,7 @@ from pathlib import Path
 from oshiya.parse import DevContainerConfig
 from oshiya.parse.models import FeatureOptions
 from oshiya.resolve.fetch import FeatureFetchError, FetchedFeature, fetch_feature
+from oshiya.resolve.lockfile import LockedFeature, Lockfile, LockfileError
 from oshiya.resolve.metadata import FeatureMetadata, FeatureMetadataError, read_metadata
 from oshiya.resolve.oci import RegistryClient, RegistryError
 from oshiya.resolve.order import (
@@ -46,6 +52,7 @@ class ResolvedFeature:
     fetched: FetchedFeature
     metadata: FeatureMetadata
     node: OrderNode
+    locked: LockedFeature | None = None  # the lockfile entry it was pulled by, if any
 
     @property
     def options(self) -> FeatureOptions:
@@ -60,6 +67,7 @@ class Resolution:
     features: dict[NodeId, ResolvedFeature]  # every feature in the graph
     roots: tuple[NodeId, ...]  # the features the user listed, in listed order
     order: tuple[ResolvedFeature, ...]  # install order
+    lockfile: Lockfile | None = None  # the lockfile resolved against, if any
 
 
 def resolve_features(
@@ -67,21 +75,24 @@ def resolve_features(
     config_dir: Path,
     work_dir: Path,
     client: RegistryClient | None = None,
+    lockfile: Lockfile | None = None,
 ) -> Resolution:
     """Fetch every feature (and everything they depend on) and decide the install order.
 
     Raises ``FeatureRefError``, ``FeatureFetchError``, ``RegistryError``,
-    ``FeatureMetadataError`` or ``FeatureOrderError``; each message names the feature.
+    ``FeatureMetadataError``, ``FeatureOrderError`` or ``LockfileError``; each message
+    names the feature (or the lockfile).
     """
-    walker = _Walker(config_dir, work_dir, client or RegistryClient())
+    walker = _Walker(config_dir, work_dir, client or RegistryClient(), lockfile)
     roots = tuple(walker.add(raw, options) for raw, options in config.features.items())
     features = walker.features
+    walker.warn_about_stale_lock_entries()
 
     override = [
         normalize_resource(raw, config_dir) for raw in config.override_feature_install_order or []
     ]
     ordered = compute_install_order([f.node for f in features.values()], override)
-    return Resolution(features, roots, tuple(features[node.node_id] for node in ordered))
+    return Resolution(features, roots, tuple(features[node.node_id] for node in ordered), lockfile)
 
 
 def resolve_install_order(
@@ -97,7 +108,15 @@ def resolve_install_order(
 class _Walker:
     """Walks ``dependsOn`` edges depth-first, collecting each distinct feature once."""
 
-    def __init__(self, config_dir: Path, work_dir: Path, client: RegistryClient) -> None:
+    def __init__(
+        self,
+        config_dir: Path,
+        work_dir: Path,
+        client: RegistryClient,
+        lockfile: Lockfile | None = None,
+    ) -> None:
+        self._lockfile = lockfile
+        self._lock_used: set[str] = set()  # lockfile keys that a feature in the graph matched
         self._config_dir = config_dir
         self._work_dir = work_dir
         self._client = client
@@ -119,7 +138,8 @@ class _Walker:
             return self._ids[memo_key]
 
         ref = parse_feature_ref(raw, self._config_dir)
-        fetched = self._fetch(ref)
+        pinned, locked = self._locked(ref)
+        fetched = self._fetch(pinned)
         metadata = read_metadata(fetched.path, raw)
         version = ref.reference if isinstance(ref, OciFeatureRef) else "local"
         node_id = NodeId.of(ref.resource, version, fetched.digest, options)
@@ -140,12 +160,53 @@ class _Walker:
             depends_on=depends_on,
             installs_after=installs_after,
         )
-        self._features[node_id] = ResolvedFeature(fetched, metadata, node)
+        self._features[node_id] = ResolvedFeature(fetched, metadata, node, locked)
         if metadata.deprecated:
             logger.warning(
                 "feature %r is deprecated and will no longer receive updates or support", raw
             )
         return node_id
+
+    def warn_about_stale_lock_entries(self) -> None:
+        """Warn about lockfile entries that no feature in the graph uses."""
+        if self._lockfile is None:
+            return
+        for key in self._lockfile.features.keys() - self._lock_used:
+            logger.warning(
+                "lockfile %s has an entry for %r, which is no longer used by the config "
+                "or by any feature's dependsOn; run 'oshiya lock' to refresh it",
+                self._lockfile.path,
+                key,
+            )
+
+    def _locked(self, ref: FeatureRef) -> tuple[FeatureRef, LockedFeature | None]:
+        """``ref`` pinned to its locked manifest digest, with the entry; unchanged without one."""
+        if self._lockfile is None or not isinstance(ref, OciFeatureRef):
+            return ref, None
+        key = ref.raw.lower()
+        locked = self._lockfile.features.get(key)
+        if locked is None:
+            logger.warning(
+                "feature %r is not in lockfile %s; resolving %r from the registry",
+                ref.raw,
+                self._lockfile.path,
+                ref.reference,
+            )
+            return ref, None
+        if locked.resource != ref.resource:
+            raise LockfileError(
+                f"lockfile {self._lockfile.path}: entry {key!r} resolves to {locked.resource}, "
+                f"but the feature is {ref.resource}; run 'oshiya lock' to refresh it"
+            )
+        self._lock_used.add(key)
+        logger.info(
+            "feature %r is locked to %s%s by %s",
+            ref.raw,
+            locked.digest,
+            f" (version {locked.version})" if locked.version else "",
+            self._lockfile.path,
+        )
+        return OciFeatureRef(ref.raw, ref.registry, ref.repository, locked.digest), locked
 
     def _fetch(self, ref: FeatureRef) -> FetchedFeature:
         if ref not in self._fetched:

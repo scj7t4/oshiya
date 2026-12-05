@@ -16,7 +16,8 @@ The file records, for each OCI feature (including the ones pulled in by
 
 Keys and ``dependsOn`` entries are the feature ids as written, lower-cased.
 ``version`` and ``dependsOn`` are left out when the feature has none.
-Local features are not locked. Oshiya only writes the file for now; nothing reads it back.
+Local features are not locked. Reading is in
+``oshiya.resolve.lockfile``.
 """
 
 import json
@@ -24,13 +25,6 @@ from pathlib import Path
 from typing import Any
 
 from oshiya.resolve import OciFeatureRef, RegistryClient, Resolution
-
-LOCKFILE_NAME = "oshiya-lock.json"
-
-
-def lockfile_path(config_path: Path) -> Path:
-    """Where the lockfile for ``config_path`` goes: in the same folder."""
-    return config_path.with_name(LOCKFILE_NAME)
 
 
 def build_lockfile(resolution: Resolution, client: RegistryClient) -> dict[str, Any]:

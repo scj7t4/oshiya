@@ -5,18 +5,23 @@ listed, and the install order that was decided. In the tree, ``dependsOn`` child
 are the hard dependencies; ``installsAfter`` children appear only when their target
 is in the graph (the same rule the ordering uses). A feature that was already printed
 is not expanded again.
+
+A "Resolved features" block comes first. It lists every feature, alphabetically, with its
+version and where that came from: the lockfile (with the locked digest), the registry (the
+tag was resolved), or a local folder. When a lockfile is in use, its path is in the block's
+header and entries nothing uses are listed at the end.
 """
 
 from collections.abc import Iterator
 
-from oshiya.resolve import NodeId, Resolution, ResolvedFeature
+from oshiya.resolve import NodeId, OciFeatureRef, Resolution, ResolvedFeature
 
 _BRANCH, _LAST, _PIPE, _GAP = "├── ", "└── ", "│   ", "    "
 
 
 def format_report(resolution: Resolution) -> str:
-    """The dependency tree and install order, as text ending in a newline."""
-    lines = ["Dependency tree:"]
+    """The resolved features, dependency tree and install order, ending in a newline."""
+    lines = [*_resolved_block(resolution), "", "Dependency tree:"]
     seen: set[NodeId] = set()
     for root in resolution.roots:
         lines.extend(_tree(resolution, resolution.features[root], "", "", None, seen))
@@ -25,6 +30,35 @@ def format_report(resolution: Resolution) -> str:
     for position, feature in enumerate(resolution.order, start=1):
         lines.append(f"  {position:>{width}}. {describe(feature)}")
     return "\n".join(lines) + "\n"
+
+
+def _resolved_block(resolution: Resolution) -> list[str]:
+    lockfile = resolution.lockfile
+    lines = [
+        f"Resolved features (lockfile: {lockfile.path}):" if lockfile else "Resolved features:"
+    ]
+    used: set[str] = set()
+    for feature in sorted(resolution.order, key=lambda f: f.fetched.ref.raw.lower()):
+        ref = feature.fetched.ref
+        locked = feature.locked
+        version = (locked.version if locked else None) or feature.metadata.version
+        text = f"{ref.raw}: {version + ' ' if version else ''}"
+        if not isinstance(ref, OciFeatureRef):
+            text += "(local)"
+        elif locked:
+            used.add(ref.raw.lower())
+            text += f"{locked.digest} (from lockfile)"
+        elif lockfile:
+            text += "(from registry; not in lockfile)"
+        else:
+            text += "(from registry)"
+        lines.append(f"  {text}")
+    if lockfile:
+        lines.extend(
+            f"  {key}: unused lockfile entry (no longer in the config)"
+            for key in sorted(lockfile.features.keys() - used)
+        )
+    return lines
 
 
 def describe(feature: ResolvedFeature) -> str:

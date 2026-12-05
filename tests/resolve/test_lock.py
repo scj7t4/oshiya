@@ -4,9 +4,9 @@ from pathlib import Path
 import pytest
 
 from oshiya import cli
-from oshiya.lock import build_lockfile, lockfile_path, write_lockfile
+from oshiya.lock import build_lockfile, write_lockfile
 from oshiya.parse import DevContainerConfig
-from oshiya.resolve import resolve_features
+from oshiya.resolve import lockfile_path, resolve_features
 
 NODE = "ghcr.io/owner/repo/node:1"
 UTILS = "ghcr.io/owner/repo/utils:2"
