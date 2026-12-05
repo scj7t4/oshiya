@@ -14,12 +14,21 @@ services:
         USER_GID: ${USER_GID:-1000}
     init: true
     command: sleep infinity
+    security_opt:
+      # Rootless buildah needs unshare/clone/mount/setns without CAP_SYS_ADMIN,
+      # which Docker's default profile forbids. This is the containers-common
+      # (Podman) profile from /usr/share/containers/seccomp.json: it allows
+      # those but keeps blocking bpf, io_uring, add_key, etc. Path is relative
+      # to this compose file's directory.
+      - seccomp=./seccomp-buildah.json
     volumes:
       - ..:/workspaces/project:cached
       - devcontainer-claude-config:/home/vscode/.claude
       - devcontainer-bash-history:/home/vscode/.bash_history_dir
     environment:
       CLAUDE_CONFIG_DIR: /home/vscode/.claude
+      STORAGE_DRIVER: vfs
+      BUILDAH_ISOLATION: chroot
 
 volumes:
   devcontainer-claude-config:

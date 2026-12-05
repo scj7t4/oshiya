@@ -15,12 +15,23 @@ RUN apt-get update && apt-get install -y \
     pipx \
     locales \
     buildah \
+    libcap2-bin \
     && echo "en_US.UTF-8 UTF-8" > /etc/locale.gen \
     && locale-gen \
     && rm -rf /var/lib/apt/lists/*
 
 ENV LANG=en_US.UTF-8 \
     LC_ALL=en_US.UTF-8
+
+# Rootless buildah: swap the setuid bit on newuidmap/newgidmap for file
+# capabilities. Writing a user namespace's uid_map needs CAP_SYS_ADMIN in that
+# namespace, which a process only has if its euid owns it (or it holds
+# CAP_SYS_ADMIN in the parent, which Docker's root does not). Setuid-root makes
+# euid 0, so the write fails; file caps keep euid as the user and add only
+# CAP_SETUID/CAP_SETGID.
+RUN chmod u-s /usr/bin/newuidmap /usr/bin/newgidmap \
+    && setcap cap_setuid+ep /usr/bin/newuidmap \
+    && setcap cap_setgid+ep /usr/bin/newgidmap
 
 # Create group and user with provided UID/GID
 RUN groupadd --gid "${USER_GID}" "${USERNAME}" \
