@@ -19,6 +19,7 @@ from oshiya.auth import (
     store_credentials,
     verify_credentials,
 )
+from oshiya.lock import build_lockfile, lockfile_path, write_lockfile
 from oshiya.parse import parse_devcontainer
 from oshiya.report import format_report
 from oshiya.resolve import (
@@ -27,6 +28,7 @@ from oshiya.resolve import (
     FeatureOrderError,
     RegistryClient,
     RegistryError,
+    Resolution,
     resolve_features,
 )
 
@@ -89,6 +91,24 @@ def build_parser() -> argparse.ArgumentParser:
     )
     inspect.add_argument("--authfile", type=Path, help=authfile_help)
     inspect.set_defaults(handler=_inspect)
+
+    lock = commands.add_parser(
+        "lock",
+        help="write a lockfile recording what each feature resolved to",
+        description=(
+            "Fetch every OCI feature listed in the config (and what they depend on) and "
+            "write oshiya-lock.json next to the config, in the devcontainer lockfile "
+            "format. The lockfile is not read yet."
+        ),
+    )
+    lock.add_argument(
+        "config",
+        nargs="?",
+        type=Path,
+        help=f"path to the config file (default: {DEFAULT_CONFIG_PATH})",
+    )
+    lock.add_argument("--authfile", type=Path, help=authfile_help)
+    lock.set_defaults(handler=_lock)
 
     return parser
 
@@ -167,14 +187,31 @@ def _logout(args: argparse.Namespace) -> int:
     return 0
 
 
-def _inspect(args: argparse.Namespace) -> int:
+def _resolve_config(
+    args: argparse.Namespace, prefix: str
+) -> tuple[Path, Resolution, RegistryClient]:
+    """Parse the config named in ``args`` and resolve its features."""
     config_path = args.config or DEFAULT_CONFIG_PATH
     if not config_path.is_file():
         hint = "" if args.config else "; pass the path of a config file to use another"
         raise ValueError(f"config file not found: {config_path}{hint}")
     config = parse_devcontainer(config_path)
     client = args.registry_client or RegistryClient(auth_file=args.authfile)
-    with tempfile.TemporaryDirectory(prefix="oshiya-inspect-") as work_dir:
+    with tempfile.TemporaryDirectory(prefix=prefix) as work_dir:
         resolution = resolve_features(config, config_path.resolve().parent, Path(work_dir), client)
+    return config_path, resolution, client
+
+
+def _inspect(args: argparse.Namespace) -> int:
+    _, resolution, _ = _resolve_config(args, "oshiya-inspect-")
     args.stdout.write(format_report(resolution))
+    return 0
+
+
+def _lock(args: argparse.Namespace) -> int:
+    config_path, resolution, client = _resolve_config(args, "oshiya-lock-")
+    path = lockfile_path(config_path)
+    lockfile = build_lockfile(resolution, client)
+    write_lockfile(path, lockfile)
+    logger.info("Wrote %s (%d features locked)", path, len(lockfile["features"]))
     return 0

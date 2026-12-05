@@ -299,7 +299,7 @@ def test_run_without_a_command_shows_help_listing_commands() -> None:
 
     # Assert
     assert code == 2
-    for command in ("login", "logout", "inspect"):
+    for command in ("login", "logout", "inspect", "lock"):
         assert command in stdout.getvalue()
 
 

@@ -34,6 +34,10 @@ devcontainer CLI would produce.
   already on the base image, so devcontainer-aware tools apply them when they start
   a container. A plain `podman run` ignores the label. A feature's `containerEnv`
   is not put in the label; it is set on the image with `buildah config --env`
+- Lockfiles: `oshiya lock` writes `oshiya-lock.json` next to the config, in the
+  devcontainer lockfile format (`docs/devcontainer-lock.md`: lower-cased keys, `version`,
+  `resolved` and `integrity` both from the manifest digest, `dependsOn`), for OCI features only (`oshiya/lock.py`). It is written but **not
+  read yet**: builds and `inspect` ignore it
 - `remoteUser` / `containerUser`, as far as they affect feature install
   (`_REMOTE_USER`, `_CONTAINER_USER` and related env vars)
 
@@ -92,6 +96,7 @@ poetry run ruff format .             # format
 poetry run pre-commit run --all-files  # run every hook by hand
 poetry run oshiya login ghcr.io -u USER   # save registry credentials (prompts)
 poetry run oshiya logout ghcr.io          # forget them
+poetry run oshiya lock [PATH]            # write oshiya-lock.json next to the config
 poetry run oshiya inspect [PATH]         # feature tree and install order (default .devcontainer/oshiya.json)
 ```
 

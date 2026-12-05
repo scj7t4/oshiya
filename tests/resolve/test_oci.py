@@ -1,3 +1,4 @@
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -360,3 +361,41 @@ def test_other_registry_failures_have_no_login_hint(registry, client, error: Exc
         client.fetch_manifest(REF)
     assert str(error) in str(excinfo.value)
     assert "oshiya login" not in str(excinfo.value)
+
+
+def test_manifest_digest_hashes_the_raw_manifest(registry, client) -> None:
+    """
+    Preconditions:
+    - The fake registry serves a manifest for the ref's tag.
+    Steps:
+    1. Ask RegistryClient.manifest_digest for the digest.
+    Post Conditions:
+    - It is the sha256 of the bytes the registry served, and the request used GET.
+    """
+    # Arrange
+    manifest = {"layers": []}
+    registry.manifests["ghcr.io/owner/repo/feat:1"] = manifest
+    body = json.dumps(manifest, sort_keys=True).encode()
+
+    # Act
+    digest = client.manifest_digest(REF)
+
+    # Assert
+    assert digest == f"sha256:{hashlib.sha256(body).hexdigest()}"
+    assert registry.calls[-1][2] == "GET"
+
+
+def test_manifest_digest_of_a_missing_manifest_names_the_feature(registry, client) -> None:
+    """
+    Preconditions:
+    - The fake registry has no manifest for the ref.
+    Steps:
+    1. Ask for the manifest digest.
+    Post Conditions:
+    - RegistryError is raised, naming the feature ref.
+    """
+    # Arrange: the registry is empty.
+
+    # Act / Assert
+    with pytest.raises(RegistryError, match=re.escape("ghcr.io/owner/repo/feat:1")):
+        client.manifest_digest(REF)

@@ -8,11 +8,13 @@ Credentials come from oshiya's auth file (see ``oshiya login``) first, then from
 whatever oras finds in ``~/.docker/config.json``.
 """
 
+import hashlib
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import oras.auth
+import oras.container
 import oras.provider
 import requests
 
@@ -85,6 +87,28 @@ class RegistryClient:
         if not isinstance(manifest, dict):
             raise RegistryError(f"feature {ref.raw!r}: manifest is not a JSON object")
         return manifest
+
+    def manifest_digest(self, ref: OciFeatureRef) -> str:
+        """The sha256 digest of the feature's manifest, as ``sha256:<hex>``.
+
+        A ref pinned by digest already says it. Otherwise the manifest is requested
+        again and its raw bytes are hashed, because ``fetch_manifest`` returns parsed JSON.
+        """
+        if ref.reference.startswith("sha256:"):
+            return ref.reference
+        registry = self._registry(ref)
+        try:
+            container = oras.container.Container(_target(ref))
+            registry.auth.load_configs(container)
+            url = f"{registry.prefix}://{container.manifest_url()}"
+            response = registry.do_request(url, "GET", headers={"Accept": OCI_MANIFEST_MEDIA_TYPE})
+            if response.status_code != 200:
+                raise ValueError(f"Issue with {url}: {response.reason}")
+        except _ORAS_ERRORS as error:
+            raise RegistryError(
+                f"feature {ref.raw!r}: cannot fetch manifest: {error}{self._hint(ref, error)}"
+            ) from error
+        return f"sha256:{hashlib.sha256(response.content).hexdigest()}"
 
     def download_blob(self, ref: OciFeatureRef, digest: str, outfile: Path) -> None:
         try:

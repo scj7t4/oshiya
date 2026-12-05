@@ -41,6 +41,7 @@ LABEL_KEYS = (
 _USED_KEYS = frozenset(
     {
         "id",
+        "version",
         "options",
         "containerEnv",
         "dependsOn",
@@ -51,7 +52,7 @@ _USED_KEYS = frozenset(
     }
 )
 _INFORMATIONAL_KEYS = frozenset(
-    {"name", "version", "description", "documentationURL", "licenseURL", "keywords", "$schema"}
+    {"name", "description", "documentationURL", "licenseURL", "keywords", "$schema"}
 )
 
 logger = logging.getLogger(__name__)
@@ -76,6 +77,7 @@ class FeatureMetadata(BaseModel):
     model_config = ConfigDict(extra="ignore", frozen=True)
 
     id: str | None = None
+    version: str | None = None
     options: dict[str, FeatureOption] = Field(default_factory=dict)
     container_env: dict[str, str] = Field(default_factory=dict, alias="containerEnv")
     depends_on: dict[str, FeatureOptions] = Field(default_factory=dict, alias="dependsOn")
