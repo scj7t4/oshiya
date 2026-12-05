@@ -1,0 +1,15 @@
+// A devcontainer.json using every supported key.
+{
+  "image": "mcr.microsoft.com/devcontainers/base:debian",
+  "features": {
+    "ghcr.io/devcontainers/features/node:1": {
+      "version": "lts", // comments are allowed
+      "installYarn": false,
+    },
+    "ghcr.io/devcontainers/features/git:1": {},
+  },
+  /* explicit ordering */
+  "overrideFeatureInstallOrder": [
+    "ghcr.io/devcontainers/features/git:1",
+  ],
+}
