@@ -96,7 +96,9 @@ poetry run oshiya logout ghcr.io          # forget them
      allowed) to a typed config model
   2. **resolve**: fetch feature artifacts (`resolve/refs.py` classifies the
      key, `resolve/oci.py` pulls, `resolve/fetch.py` verifies and extracts),
-     then read metadata and compute options, env vars and install order
+     then read metadata (`resolve/metadata.py`), follow `dependsOn` recursively
+     (`resolve/graph.py`) and compute the install order (`resolve/order.py`, a pure
+     function that mirrors the devcontainer CLI); options and env vars are still to do
   3. **build**: drive buildah (`from`, `copy`, `run`, `config`, `commit`)
 - parse and resolve must not need buildah or the network in unit tests. Put
   fixtures under `tests/`.

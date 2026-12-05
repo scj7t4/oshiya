@@ -16,11 +16,11 @@ from pathlib import Path
 from typing import Any
 
 from oshiya.parse import DevContainerConfig
+from oshiya.resolve.metadata import METADATA_FILE
 from oshiya.resolve.oci import RegistryClient
 from oshiya.resolve.refs import FeatureRef, LocalFeatureRef, OciFeatureRef, parse_feature_ref
 
 FEATURE_LAYER_MEDIA_TYPE = "application/vnd.devcontainers.layer.v1+tar"
-METADATA_FILE = "devcontainer-feature.json"
 
 logger = logging.getLogger(__name__)
 
