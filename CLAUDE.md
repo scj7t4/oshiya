@@ -28,6 +28,12 @@ devcontainer CLI would produce.
   in a containers `auth.json` (`--authfile`, else `$REGISTRY_AUTH_FILE`, else
   `~/.config/containers/auth.json`). Pulls use those first, then whatever oras
   finds in `~/.docker/config.json`
+- The `devcontainer.metadata` image label (`resolve/label.py`): runtime keys from
+  features (`mounts`, `privileged`, `capAdd`, `securityOpt`, `entrypoint`, `init`,
+  `customizations`, lifecycle hooks) are recorded in it, appended after any label
+  already on the base image, so devcontainer-aware tools apply them when they start
+  a container. A plain `podman run` ignores the label. A feature's `containerEnv`
+  is not put in the label; it is set on the image with `buildah config --env`
 - `remoteUser` / `containerUser`, as far as they affect feature install
   (`_REMOTE_USER`, `_CONTAINER_USER` and related env vars)
 
@@ -35,7 +41,8 @@ devcontainer CLI would produce.
 - `dockerComposeFile`, `build.dockerfile` (image-only to start)
 - Lifecycle hooks (`postCreateCommand` etc.), because they run at container
   start, not at build time
-- `customizations`, `forwardPorts`, mounts, `runArgs`
+- `customizations`, `forwardPorts`, mounts, `runArgs` in devcontainer.json itself
+  (the label carries them for features only, for now)
 - Tarball-URL features (`https://.../feature.tgz`): rejected with an error
 - Deprecated feature forms (bare ids like `node`, absolute paths, GitHub
   release shorthand): rejected with an error

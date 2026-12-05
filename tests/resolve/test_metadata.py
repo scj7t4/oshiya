@@ -51,21 +51,21 @@ def test_read_metadata_warns_about_unsupported_keys(
 ) -> None:
     """
     Preconditions:
-    - Metadata with a descriptive key ("name") and an unsupported one ("mounts").
+    - Metadata with a descriptive key ("name") and an unsupported one ("legacyIds").
     Steps:
     1. Read the metadata.
     Post Conditions:
-    - A warning names "mounts" and the feature; nothing is said about "name".
+    - A warning names "legacyIds" and the feature; nothing is said about "name".
     """
     # Arrange
-    feature_dir = write(tmp_path, '{"name": "Feat", "mounts": []}')
+    feature_dir = write(tmp_path, '{"name": "Feat", "legacyIds": ["old"]}')
 
     # Act
     with caplog.at_level(logging.WARNING):
         read_metadata(feature_dir, "./feat")
 
     # Assert
-    assert "'mounts'" in caplog.text
+    assert "'legacyIds'" in caplog.text
     assert "'./feat'" in caplog.text
     assert "'name'" not in caplog.text
 
@@ -95,3 +95,37 @@ def test_read_metadata_rejects_bad_metadata(tmp_path: Path, text: str, message: 
     with pytest.raises(FeatureMetadataError, match=message) as excinfo:
         read_metadata(feature_dir, "./feat")
     assert "'./feat'" in str(excinfo.value)
+
+
+def test_read_metadata_keeps_label_properties_without_warning(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """
+    Preconditions:
+    - Metadata with runtime keys (mounts, privileged, capAdd) and a key that is not
+      carried (legacyIds).
+    Steps:
+    1. Read the metadata.
+    Post Conditions:
+    - label_properties holds exactly the runtime keys, with their raw values.
+    - Only the key that is not carried produces a warning.
+    """
+    # Arrange
+    feature_dir = write(
+        tmp_path,
+        '{"mounts": [{"source": "s", "target": "/t", "type": "volume"}],'
+        ' "privileged": true, "capAdd": ["SYS_PTRACE"], "legacyIds": ["old"]}',
+    )
+
+    # Act
+    with caplog.at_level(logging.WARNING):
+        metadata = read_metadata(feature_dir, "./feat")
+
+    # Assert
+    assert metadata.label_properties == {
+        "mounts": [{"source": "s", "target": "/t", "type": "volume"}],
+        "privileged": True,
+        "capAdd": ["SYS_PTRACE"],
+    }
+    assert "'legacyIds'" in caplog.text
+    assert "'mounts'" not in caplog.text

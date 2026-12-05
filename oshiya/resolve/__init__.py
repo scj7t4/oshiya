@@ -2,6 +2,7 @@
 
 from oshiya.resolve.fetch import FeatureFetchError, FetchedFeature, collect_features, fetch_feature
 from oshiya.resolve.graph import ResolvedFeature, resolve_install_order
+from oshiya.resolve.label import LABEL_NAME, MetadataLabelError, build_label, feature_entry
 from oshiya.resolve.metadata import FeatureMetadata, FeatureMetadataError, read_metadata
 from oshiya.resolve.oci import RegistryClient, RegistryError
 from oshiya.resolve.order import (
@@ -19,6 +20,7 @@ from oshiya.resolve.refs import (
 )
 
 __all__ = [
+    "LABEL_NAME",
     "FeatureFetchError",
     "FeatureMetadata",
     "FeatureMetadataError",
@@ -27,13 +29,16 @@ __all__ = [
     "FeatureRefError",
     "FetchedFeature",
     "LocalFeatureRef",
+    "MetadataLabelError",
     "OciFeatureRef",
     "OrderNode",
     "RegistryClient",
     "RegistryError",
     "ResolvedFeature",
+    "build_label",
     "collect_features",
     "compute_install_order",
+    "feature_entry",
     "fetch_feature",
     "normalize_resource",
     "parse_feature_ref",

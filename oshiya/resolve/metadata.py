@@ -1,16 +1,17 @@
 """Read ``devcontainer-feature.json``.
 
 The file is JSONC. We use ``options``, ``containerEnv``, ``dependsOn`` and
-``installsAfter``. Keys that only describe the feature (``name``, ``description``,
-...) are accepted quietly. Any other key may change the image the devcontainer CLI
-would build (``mounts``, ``privileged``, ``legacyIds``, ...); those are logged as a
-warning and otherwise ignored.
+``installsAfter``. The runtime keys in ``LABEL_KEYS`` (``mounts``, ``privileged``,
+...) are kept as ``label_properties``, to go into the image's
+``devcontainer.metadata`` label. Keys that only describe the feature (``name``,
+``description``, ...) are accepted quietly. Any other key is logged as a warning and
+ignored, because the image may then differ from what the devcontainer CLI builds.
 """
 
 import json
 import logging
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -19,6 +20,22 @@ from oshiya.parse.models import FeatureOptions
 
 METADATA_FILE = "devcontainer-feature.json"
 
+# The keys the devcontainer CLI copies from a feature into its metadata label entry
+# (``pickFeatureProperties``). containerEnv is not one of them: it is set on the image.
+LABEL_KEYS = (
+    "onCreateCommand",
+    "updateContentCommand",
+    "postCreateCommand",
+    "postStartCommand",
+    "postAttachCommand",
+    "init",
+    "privileged",
+    "capAdd",
+    "securityOpt",
+    "entrypoint",
+    "mounts",
+    "customizations",
+)
 _USED_KEYS = frozenset({"id", "version", "options", "containerEnv", "dependsOn", "installsAfter"})
 _INFORMATIONAL_KEYS = frozenset(
     {"name", "description", "documentationURL", "licenseURL", "keywords", "$schema"}
@@ -51,6 +68,8 @@ class FeatureMetadata(BaseModel):
     container_env: dict[str, str] = Field(default_factory=dict, alias="containerEnv")
     depends_on: dict[str, FeatureOptions] = Field(default_factory=dict, alias="dependsOn")
     installs_after: list[str] = Field(default_factory=list, alias="installsAfter")
+    # Raw values of the LABEL_KEYS present in the file, for the metadata label.
+    label_properties: dict[str, Any] = Field(default_factory=dict)
 
 
 def read_metadata(feature_dir: Path, name: str) -> FeatureMetadata:
@@ -68,7 +87,7 @@ def read_metadata(feature_dir: Path, name: str) -> FeatureMetadata:
     if not isinstance(raw, dict):
         raise FeatureMetadataError(f"feature {name!r}: {METADATA_FILE} is not a JSON object")
 
-    for key in sorted(raw.keys() - _USED_KEYS - _INFORMATIONAL_KEYS):
+    for key in sorted(raw.keys() - _USED_KEYS - _INFORMATIONAL_KEYS - set(LABEL_KEYS)):
         logger.warning(
             "feature %r: %r in %s is not supported and is ignored; "
             "the image may differ from the devcontainer CLI's",
@@ -77,6 +96,9 @@ def read_metadata(feature_dir: Path, name: str) -> FeatureMetadata:
             METADATA_FILE,
         )
     try:
-        return FeatureMetadata.model_validate(raw)
+        metadata = FeatureMetadata.model_validate(raw)
     except ValidationError as error:
         raise FeatureMetadataError(f"feature {name!r}: invalid {METADATA_FILE}: {error}") from error
+    return metadata.model_copy(
+        update={"label_properties": {k: raw[k] for k in LABEL_KEYS if k in raw}}
+    )
