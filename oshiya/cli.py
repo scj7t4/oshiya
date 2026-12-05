@@ -4,6 +4,7 @@ import argparse
 import getpass
 import logging
 import sys
+import tempfile
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import TextIO
@@ -18,8 +19,21 @@ from oshiya.auth import (
     store_credentials,
     verify_credentials,
 )
+from oshiya.parse import parse_devcontainer
+from oshiya.report import format_report
+from oshiya.resolve import (
+    FeatureFetchError,
+    FeatureMetadataError,
+    FeatureOrderError,
+    RegistryClient,
+    RegistryError,
+    resolve_features,
+)
 
 logger = logging.getLogger(__name__)
+
+# The config oshiya reads when none is named. It has the same format as devcontainer.json.
+DEFAULT_CONFIG_PATH = Path(".devcontainer/oshiya.json")
 
 type Prompt = Callable[[str], str]
 
@@ -58,6 +72,24 @@ def build_parser() -> argparse.ArgumentParser:
     logout.add_argument("--authfile", type=Path, help=authfile_help)
     logout.set_defaults(handler=_logout)
 
+    inspect = commands.add_parser(
+        "inspect",
+        help="show the feature dependency tree and install order",
+        description=(
+            "Fetch every feature listed in the config (and what they depend on), "
+            "then print the dependency tree and the install order oshiya would use. "
+            "Nothing is built."
+        ),
+    )
+    inspect.add_argument(
+        "config",
+        nargs="?",
+        type=Path,
+        help=f"path to the config file (default: {DEFAULT_CONFIG_PATH})",
+    )
+    inspect.add_argument("--authfile", type=Path, help=authfile_help)
+    inspect.set_defaults(handler=_inspect)
+
     return parser
 
 
@@ -67,6 +99,8 @@ def run(
     stdin: TextIO | None = None,
     prompt: Prompt = input,
     prompt_password: Prompt = getpass.getpass,
+    stdout: TextIO | None = None,
+    registry_client: RegistryClient | None = None,
 ) -> int:
     """Parse ``argv`` and run the command; return the exit code.
 
@@ -76,15 +110,26 @@ def run(
     args.stdin = stdin or sys.stdin
     args.prompt = prompt
     args.prompt_password = prompt_password
+    args.stdout = stdout or sys.stdout
+    args.registry_client = registry_client
     try:
-        args.registry = normalize_registry(args.registry)
         return args.handler(args)
-    except (ValueError, AuthFileError, LoginError) as error:
+    except (
+        ValueError,
+        OSError,
+        AuthFileError,
+        LoginError,
+        FeatureFetchError,
+        FeatureMetadataError,
+        FeatureOrderError,
+        RegistryError,
+    ) as error:
         logger.error("%s", error)
         return 1
 
 
 def _login(args: argparse.Namespace) -> int:
+    args.registry = normalize_registry(args.registry)
     if args.password_stdin and not args.username:
         raise ValueError("--password-stdin requires --username")
     username = args.username or args.prompt("Username: ").strip()
@@ -108,9 +153,23 @@ def _login(args: argparse.Namespace) -> int:
 
 
 def _logout(args: argparse.Namespace) -> int:
+    args.registry = normalize_registry(args.registry)
     auth_file = args.authfile or default_auth_file()
     if not remove_credentials(args.registry, auth_file):
         logger.error("Not logged in to %s (no entry in %s)", args.registry, auth_file)
         return 1
     logger.info("Removed login for %s from %s", args.registry, auth_file)
+    return 0
+
+
+def _inspect(args: argparse.Namespace) -> int:
+    config_path = args.config or DEFAULT_CONFIG_PATH
+    if not config_path.is_file():
+        hint = "" if args.config else "; pass the path of a config file to use another"
+        raise ValueError(f"config file not found: {config_path}{hint}")
+    config = parse_devcontainer(config_path)
+    client = args.registry_client or RegistryClient(auth_file=args.authfile)
+    with tempfile.TemporaryDirectory(prefix="oshiya-inspect-") as work_dir:
+        resolution = resolve_features(config, config_path.resolve().parent, Path(work_dir), client)
+    args.stdout.write(format_report(resolution))
     return 0

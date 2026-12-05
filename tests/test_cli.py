@@ -1,4 +1,5 @@
 import io
+import json
 import logging
 from pathlib import Path
 
@@ -279,3 +280,151 @@ def test_run_exits_with_usage_error_for_bad_arguments(argv: list[str]) -> None:
     with pytest.raises(SystemExit) as excinfo:
         cli.run(argv)
     assert excinfo.value.code == 2
+
+
+def _write_features(root: Path, features: dict[str, dict], name: str = "oshiya.json") -> Path:
+    """Write local features under ``root/.devcontainer`` and a config ``name`` listing "./app"."""
+    config_dir = root / ".devcontainer"
+    for feature, metadata in features.items():
+        (config_dir / feature).mkdir(parents=True)
+        (config_dir / feature / "devcontainer-feature.json").write_text(json.dumps(metadata))
+    config = config_dir / name
+    config.write_text(json.dumps({"image": "debian", "features": {"./app": {"flavor": "x"}}}))
+    return config
+
+
+def test_inspect_prints_dependency_tree_and_install_order(tmp_path: Path) -> None:
+    """
+    Preconditions:
+    - A config file lists the local feature "./app", which depends on "./lib".
+    - No registry is involved: both features are local.
+    Steps:
+    1. Run "inspect <path to the config file>".
+    Post Conditions:
+    - The exit code is 0.
+    - The output holds the tree (lib under app) and the order (lib, then app).
+    """
+    # Arrange
+    config = _write_features(tmp_path, {"app": {"dependsOn": {"./lib": {}}}, "lib": {}})
+    out = io.StringIO()
+
+    # Act
+    code = cli.run(["inspect", str(config)], stdout=out)
+
+    # Assert
+    assert code == 0
+    assert out.getvalue() == (
+        "Dependency tree:\n"
+        "./app (flavor=x)\n"
+        "    └── dependsOn: ./lib\n"
+        "\n"
+        "Install order:\n"
+        "  1. ./lib\n"
+        "  2. ./app (flavor=x)\n"
+    )
+
+
+def test_inspect_finds_default_config_in_working_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    Preconditions:
+    - The working directory holds .devcontainer/oshiya.json listing one local feature, and
+      a .devcontainer/devcontainer.json that is not valid (it must not be read).
+    Steps:
+    1. Run "inspect" with no path.
+    Post Conditions:
+    - The exit code is 0 and the feature is in the output.
+    """
+    # Arrange
+    _write_features(tmp_path, {"app": {}})
+    (tmp_path / ".devcontainer" / "devcontainer.json").write_text("{not json")
+    monkeypatch.chdir(tmp_path)
+    out = io.StringIO()
+
+    # Act
+    code = cli.run(["inspect"], stdout=out)
+
+    # Assert
+    assert code == 0
+    assert "1. ./app (flavor=x)" in out.getvalue()
+
+
+def test_inspect_without_a_config_reports_where_it_looked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """
+    Preconditions:
+    - The working directory holds only .devcontainer/devcontainer.json.
+    Steps:
+    1. Run "inspect" with no path.
+    Post Conditions:
+    - The exit code is 1, nothing is printed, and the error names the default path
+      .devcontainer/oshiya.json (devcontainer.json is not used as a fallback).
+    """
+    # Arrange
+    _write_features(tmp_path, {"app": {}}, name="devcontainer.json")
+    monkeypatch.chdir(tmp_path)
+    out = io.StringIO()
+
+    # Act
+    with caplog.at_level(logging.ERROR):
+        code = cli.run(["inspect"], stdout=out)
+
+    # Assert
+    assert code == 1
+    assert out.getvalue() == ""
+    assert "config file not found: .devcontainer/oshiya.json" in caplog.text
+
+
+def test_inspect_reports_a_missing_explicit_config(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """
+    Preconditions:
+    - The path given on the command line does not exist.
+    Steps:
+    1. Run "inspect <missing path>".
+    Post Conditions:
+    - The exit code is 1, nothing is printed, and the error names the path.
+    """
+    # Arrange
+    missing = tmp_path / "nope.json"
+    out = io.StringIO()
+
+    # Act
+    with caplog.at_level(logging.ERROR):
+        code = cli.run(["inspect", str(missing)], stdout=out)
+
+    # Assert
+    assert code == 1
+    assert out.getvalue() == ""
+    assert f"config file not found: {missing}" in caplog.text
+
+
+def test_inspect_reports_an_ordering_failure(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """
+    Preconditions:
+    - "./app" and "./lib" depend on each other.
+    Steps:
+    1. Run "inspect <path>".
+    Post Conditions:
+    - The exit code is 1, nothing is printed, and the error says the dependency is circular.
+    """
+    # Arrange
+    config = _write_features(
+        tmp_path,
+        {"app": {"dependsOn": {"./lib": {"flavor": "x"}}}, "lib": {"dependsOn": {"./app": {}}}},
+    )
+    out = io.StringIO()
+
+    # Act
+    with caplog.at_level(logging.ERROR):
+        code = cli.run(["inspect", str(config)], stdout=out)
+
+    # Assert
+    assert code == 1
+    assert out.getvalue() == ""
+    assert "circular dependency" in caplog.text

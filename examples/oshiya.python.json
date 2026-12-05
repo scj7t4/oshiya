@@ -1,0 +1,6 @@
+{
+    "image": "debian:13",
+    "features": {
+        "ghcr.io/devcontainers/features/python:1": {}
+    }
+}

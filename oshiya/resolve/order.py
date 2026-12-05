@@ -88,8 +88,11 @@ class OrderNode:
 
     @property
     def label(self) -> str:
-        """``resource:version``, for messages."""
-        return f"{self.resource}:{self.version}"
+        """``resource:version``, plus the options when there are any, for messages."""
+        text = f"{self.resource}:{self.version}"
+        if not self.options:
+            return text
+        return f"{text} ({', '.join(f'{k}={v}' for k, v in sorted(self.options.items()))})"
 
 
 def _sort_key(node: OrderNode) -> tuple[Hashable, ...]:

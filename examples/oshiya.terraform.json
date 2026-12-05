@@ -1,0 +1,7 @@
+{
+    "image": "ubuntu:26",
+    "features": {
+        "ghcr.io/devcontainers/features/terraform:1": {},
+        "ghcr.io/devcontainers/features/common-utils:2": {}
+    }
+}

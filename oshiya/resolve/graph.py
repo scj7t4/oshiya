@@ -53,27 +53,45 @@ class ResolvedFeature:
         return self.node.options
 
 
-def resolve_install_order(
+@dataclass(frozen=True)
+class Resolution:
+    """The resolved feature graph and the install order decided for it."""
+
+    features: dict[NodeId, ResolvedFeature]  # every feature in the graph
+    roots: tuple[NodeId, ...]  # the features the user listed, in listed order
+    order: tuple[ResolvedFeature, ...]  # install order
+
+
+def resolve_features(
     config: DevContainerConfig,
     config_dir: Path,
     work_dir: Path,
     client: RegistryClient | None = None,
-) -> list[ResolvedFeature]:
-    """Fetch every feature (and everything they depend on) and return them in install order.
+) -> Resolution:
+    """Fetch every feature (and everything they depend on) and decide the install order.
 
     Raises ``FeatureRefError``, ``FeatureFetchError``, ``RegistryError``,
     ``FeatureMetadataError`` or ``FeatureOrderError``; each message names the feature.
     """
     walker = _Walker(config_dir, work_dir, client or RegistryClient())
-    for raw, options in config.features.items():
-        walker.add(raw, options)
+    roots = tuple(walker.add(raw, options) for raw, options in config.features.items())
     features = walker.features
 
     override = [
         normalize_resource(raw, config_dir) for raw in config.override_feature_install_order or []
     ]
     ordered = compute_install_order([f.node for f in features.values()], override)
-    return [features[node.node_id] for node in ordered]
+    return Resolution(features, roots, tuple(features[node.node_id] for node in ordered))
+
+
+def resolve_install_order(
+    config: DevContainerConfig,
+    config_dir: Path,
+    work_dir: Path,
+    client: RegistryClient | None = None,
+) -> list[ResolvedFeature]:
+    """The features in install order; see ``resolve_features`` for the full result."""
+    return list(resolve_features(config, config_dir, work_dir, client).order)
 
 
 class _Walker:

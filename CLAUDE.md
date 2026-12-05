@@ -92,6 +92,7 @@ poetry run ruff format .             # format
 poetry run pre-commit run --all-files  # run every hook by hand
 poetry run oshiya login ghcr.io -u USER   # save registry credentials (prompts)
 poetry run oshiya logout ghcr.io          # forget them
+poetry run oshiya inspect [PATH]         # feature tree and install order (default .devcontainer/oshiya.json)
 ```
 
 ## Conventions
