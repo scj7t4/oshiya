@@ -8,8 +8,8 @@ user's values over the feature's defaults, plus the built-in user variables.
 - Booleans are written ``true`` / ``false``.
 - An option with no value and no default is not set.
 
-oshiya's config has no ``remoteUser`` / ``containerUser`` yet, so ``builtin_env``
-defaults both to root.
+``_REMOTE_USER`` and ``_CONTAINER_USER`` come from ``builtin_env``; their home
+directories are added at install time.
 """
 
 import logging
@@ -49,18 +49,13 @@ def option_env(metadata: FeatureMetadata, options: FeatureOptions, name: str) ->
     return {option_env_name(key): _text(value) for key, value in values.items()}
 
 
-def home_of(user: str) -> str:
-    return "/root" if user == "root" else f"/home/{user}"
+def builtin_env(remote_user: str, container_user: str) -> dict[str, str]:
+    """``_REMOTE_USER`` and ``_CONTAINER_USER``.
 
-
-def builtin_env(remote_user: str = "root", container_user: str = "root") -> dict[str, str]:
-    """``_REMOTE_USER``, ``_CONTAINER_USER`` and their home directories."""
-    return {
-        "_REMOTE_USER": remote_user,
-        "_REMOTE_USER_HOME": home_of(remote_user),
-        "_CONTAINER_USER": container_user,
-        "_CONTAINER_USER_HOME": home_of(container_user),
-    }
+    The matching ``_..._HOME`` variables are not set here: like the CLI, the build looks
+    each home up in the container (``getent passwd``), because only the image knows it.
+    """
+    return {"_REMOTE_USER": remote_user, "_CONTAINER_USER": container_user}
 
 
 def install_env(feature: ResolvedFeature, builtins: Mapping[str, str]) -> dict[str, str]:

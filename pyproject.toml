@@ -50,6 +50,8 @@ select = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# pytest's default also skips "build", which would hide tests/build.
+norecursedirs = [".*", "dist", "*.egg", "venv", "node_modules"]
 addopts = ["--import-mode=importlib", "--strict-markers", "--strict-config"]
 markers = [
     "buildah: needs a working buildah on the host (deselect with -m 'not buildah')",

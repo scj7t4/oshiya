@@ -14,13 +14,13 @@ FIXTURES = Path(__file__).parent / "fixtures"
 def test_parse_devcontainer_reads_all_supported_keys() -> None:
     """
     Preconditions:
-    - A JSONC fixture file sets image, features (with options) and
-      overrideFeatureInstallOrder, using comments and trailing commas.
+    - A JSONC fixture file sets image, features (with options), remoteUser,
+      containerUser and overrideFeatureInstallOrder, using comments and trailing commas.
     Steps:
     1. Parse the fixture file with parse_devcontainer.
     Post Conditions:
-    - The config holds the image, both features with their options, and the
-      install order override.
+    - The config holds the image, both features with their options, both users and
+      the install order override.
     """
     # Arrange
     path = FIXTURES / "full.jsonc"
@@ -36,6 +36,8 @@ def test_parse_devcontainer_reads_all_supported_keys() -> None:
             "ghcr.io/devcontainers/features/git:1": {},
         },
         overrideFeatureInstallOrder=["ghcr.io/devcontainers/features/git:1"],
+        remoteUser="vscode",
+        containerUser="root",
     )
 
 
@@ -60,7 +62,7 @@ def test_parse_devcontainer_text_defaults_optional_keys() -> None:
     assert config.override_feature_install_order is None
 
 
-@pytest.mark.parametrize("key", ["name", "remoteUser", "postCreateCommand", "build"])
+@pytest.mark.parametrize("key", ["name", "remoteEnv", "postCreateCommand", "build"])
 def test_parse_devcontainer_text_rejects_unsupported_top_level_key(key: str) -> None:
     """
     Preconditions:

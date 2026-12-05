@@ -61,24 +61,19 @@ def test_user_options_override_defaults_and_booleans_are_lower_case_text() -> No
     assert env == {"VERSION": "1.2", "FLAG": "false"}
 
 
-def test_builtin_env_derives_home_directories_from_the_users() -> None:
+def test_builtin_env_names_the_remote_and_container_users() -> None:
     """
     Preconditions:
-    - A remote user "dev" and the default container user.
+    - A remote user "dev" and a container user "root".
     Steps:
     1. Compute the built-in variables.
     Post Conditions:
-    - Homes are /home/dev and /root.
+    - Only the two user names are set; the home directories are looked up at install time.
     """
     # Arrange: inputs are passed directly.
 
     # Act
-    env = builtin_env(remote_user="dev")
+    env = builtin_env("dev", "root")
 
     # Assert
-    assert env == {
-        "_REMOTE_USER": "dev",
-        "_REMOTE_USER_HOME": "/home/dev",
-        "_CONTAINER_USER": "root",
-        "_CONTAINER_USER_HOME": "/root",
-    }
+    assert env == {"_REMOTE_USER": "dev", "_CONTAINER_USER": "root"}

@@ -8,6 +8,8 @@
     },
     "ghcr.io/devcontainers/features/git:1": {},
   },
+  "remoteUser": "vscode",
+  "containerUser": "root",
   /* explicit ordering */
   "overrideFeatureInstallOrder": [
     "ghcr.io/devcontainers/features/git:1",

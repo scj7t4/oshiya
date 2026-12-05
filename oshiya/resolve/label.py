@@ -9,14 +9,15 @@ The value is a JSON array, built as the devcontainer CLI builds it:
 
 1. the entries already on the base image (a single object is accepted as one entry),
 2. one entry per feature, in install order: ``{"id": <ref as written>, ...LABEL_KEYS}``,
-3. an entry for devcontainer.json itself, last. oshiya's config model accepts none of
-   the keys that entry carries yet, so it is not written.
+3. an entry for devcontainer.json itself, last. Of the keys that entry can carry,
+   oshiya's config model accepts ``remoteUser`` and ``containerUser``.
 """
 
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
+from oshiya.parse import DevContainerConfig
 from oshiya.resolve.graph import ResolvedFeature
 
 LABEL_NAME = "devcontainer.metadata"
@@ -29,6 +30,12 @@ class MetadataLabelError(Exception):
 def feature_entry(feature: ResolvedFeature) -> dict[str, Any]:
     """The label entry for one feature: its ref as written, then its runtime properties."""
     return {"id": feature.fetched.ref.raw, **feature.metadata.label_properties}
+
+
+def config_entry(config: DevContainerConfig) -> dict[str, Any]:
+    """The label entry for the config itself: the users it sets, if any."""
+    entry = {"remoteUser": config.remote_user, "containerUser": config.container_user}
+    return {key: value for key, value in entry.items() if value}
 
 
 def parse_label(value: str | None) -> list[Any]:
@@ -48,13 +55,20 @@ def parse_label(value: str | None) -> list[Any]:
     raise MetadataLabelError(f"existing {LABEL_NAME} label is not a JSON array or object")
 
 
-def build_label(features: Sequence[ResolvedFeature], base_label: str | None = None) -> str | None:
+def build_label(
+    features: Sequence[ResolvedFeature],
+    base_label: str | None = None,
+    config_entry: Mapping[str, Any] | None = None,
+) -> str | None:
     """The new label value, or ``None`` when there is nothing to record.
 
     ``features`` must already be in install order. ``base_label`` is the value of the
-    label on the base image, if it has one; its entries are kept, first.
+    label on the base image, if it has one; its entries are kept, first. ``config_entry``
+    (see ``config_entry``) goes last.
     """
     entries = [*parse_label(base_label), *(feature_entry(f) for f in features)]
+    if config_entry:
+        entries.append(dict(config_entry))
     entries = [e for e in entries if e != {}]
     if not entries:
         return None

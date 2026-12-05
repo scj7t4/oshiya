@@ -53,10 +53,12 @@ class Buildah:
     def copy(self, container: str, source: Path, destination: str) -> None:
         self._call("copy", container, str(source), destination, capture=True)
 
-    def run(self, container: str, command: Sequence[str], env: Mapping[str, str]) -> None:
-        """Run ``command`` in the container with ``env`` added to its environment."""
+    def run(
+        self, container: str, command: Sequence[str], env: Mapping[str, str], user: str
+    ) -> None:
+        """Run ``command`` as ``user`` with ``env`` added to the container's environment."""
         flags = [arg for key, value in env.items() for arg in ("--env", f"{key}={value}")]
-        self._call("run", *flags, container, "--", *command)
+        self._call("run", "--user", user, *flags, container, "--", *command)
 
     def set_env(self, container: str, env: Mapping[str, str]) -> None:
         if env:

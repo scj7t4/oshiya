@@ -7,7 +7,14 @@ from oshiya.resolve.graph import (
     resolve_features,
     resolve_install_order,
 )
-from oshiya.resolve.label import LABEL_NAME, MetadataLabelError, build_label, feature_entry
+from oshiya.resolve.label import (
+    LABEL_NAME,
+    MetadataLabelError,
+    build_label,
+    config_entry,
+    feature_entry,
+    parse_label,
+)
 from oshiya.resolve.lockfile import (
     LOCKFILE_NAME,
     LockedFeature,
@@ -62,11 +69,13 @@ __all__ = [
     "build_label",
     "collect_features",
     "compute_install_order",
+    "config_entry",
     "feature_entry",
     "fetch_feature",
     "lockfile_path",
     "normalize_resource",
     "parse_feature_ref",
+    "parse_label",
     "read_lockfile",
     "read_metadata",
     "resolve_features",

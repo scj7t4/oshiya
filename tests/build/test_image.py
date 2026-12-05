@@ -5,6 +5,7 @@ import pytest
 
 from oshiya.build import BuildError, build_image, expand_env
 from oshiya.build.buildah import Buildah
+from oshiya.build.image import resolve_users
 from oshiya.parse import DevContainerConfig
 from oshiya.resolve import LABEL_NAME, resolve_features
 from tests.build.conftest import FakeBuildah
@@ -18,8 +19,12 @@ def _feature(root: Path, name: str, metadata: dict, *, script: bool = True) -> N
         (folder / "install.sh").write_text("#!/bin/sh\n")
 
 
-def _resolve(tmp_path: Path, features: dict) -> tuple[DevContainerConfig, "object"]:
-    config = DevContainerConfig.model_validate({"image": "debian:13", "features": features})
+def _resolve(
+    tmp_path: Path, features: dict, **settings: str
+) -> tuple[DevContainerConfig, "object"]:
+    config = DevContainerConfig.model_validate(
+        {"image": "debian:13", "features": features, **settings}
+    )
     return config, resolve_features(config, tmp_path, tmp_path / "work")
 
 
@@ -54,8 +59,9 @@ def test_each_feature_gets_its_own_copy_and_run_in_install_order(
     1. Build the image tagged "out:1".
     Post Conditions:
     - Buildah is called to create the container, inspect it, then copy and run for lib,
-      then copy and run for app, then commit as "out:1", then remove the container.
-    - The run for app carries ENABLE_X=true, FLAVOR, and the built-in user variables.
+      then copy and run for app, then the label config, then commit as "out:1", then
+      remove the container.
+    - The run for app is as root and carries ENABLE_X=true, FLAVOR, and the user variables.
     """
     # Arrange
     _feature(tmp_path, "lib", {})
@@ -74,15 +80,16 @@ def test_each_feature_gets_its_own_copy_and_run_in_install_order(
 
     # Assert
     assert fake.subcommands() == [
-        "from", "inspect", "copy", "run", "copy", "run", "commit", "rm",
+        "from", "inspect", "copy", "run", "copy", "run", "config", "commit", "rm",
     ]  # fmt: skip
     app_run = fake.calls[5]
     assert "ENABLE_X=true" in app_run
     assert "FLAVOR=tea" in app_run
     assert "_REMOTE_USER=root" in app_run
-    assert "_CONTAINER_USER_HOME=/root" in app_run
+    assert "_CONTAINER_USER=root" in app_run
+    assert app_run[2:4] == ["--user", "root"]
     assert fake.calls[2][2:4] == ["ctr-1", str(tmp_path / "lib")]
-    assert fake.calls[6] == ["buildah", "commit", "ctr-1", "out:1"]
+    assert fake.calls[7] == ["buildah", "commit", "ctr-1", "out:1"]
 
 
 def test_container_env_is_expanded_and_set_before_that_features_install(
@@ -188,3 +195,70 @@ def test_a_feature_without_install_script_fails_before_buildah_starts(
     # Assert
     assert "'./app'" in str(raised.value)
     assert fake.calls == []
+
+
+@pytest.mark.parametrize(
+    ("settings", "base", "expected"),
+    [
+        ({}, {}, ("root", "root")),
+        ({}, {"User": "app:staff"}, ("app", "app")),
+        ({}, {"User": "app", "Labels": {LABEL_NAME: '[{"remoteUser":"dev"}]'}}, ("dev", "app")),
+        (
+            {"remoteUser": "me", "containerUser": "svc"},
+            {"User": "app", "Labels": {LABEL_NAME: '[{"remoteUser":"dev","containerUser":"x"}]'}},
+            ("me", "svc"),
+        ),
+        ({"remoteUser": "me"}, {"User": "app"}, ("me", "app")),
+    ],
+)
+def test_users_come_from_the_config_then_the_base_label_then_the_image(
+    settings: dict, base: dict, expected: tuple[str, str]
+) -> None:
+    """
+    Preconditions:
+    - A config that may set remoteUser and containerUser, and a base image config that
+      may have a USER and a devcontainer.metadata label naming users.
+    Steps:
+    1. Resolve the users.
+    Post Conditions:
+    - The container user is the config's, else the label's, else the image USER (without
+      ":group"), else root; the remote user is the config's, else the label's, else the
+      container user.
+    """
+    # Arrange
+    config = DevContainerConfig.model_validate({"image": "debian:13", **settings})
+
+    # Act
+    users = resolve_users(config, base)
+
+    # Assert
+    assert users == expected
+
+
+def test_configured_users_drive_the_install_and_are_recorded_on_the_image(
+    tmp_path: Path, buildah: Buildah, fake: FakeBuildah
+) -> None:
+    """
+    Preconditions:
+    - The config sets remoteUser "dev" and containerUser "svc"; the base image has no USER.
+    Steps:
+    1. Build the image.
+    Post Conditions:
+    - The install runs as root with _REMOTE_USER=dev and _CONTAINER_USER=svc.
+    - The image's user is set to svc, and the label ends with an entry naming both users.
+    """
+    # Arrange
+    _feature(tmp_path, "app", {})
+    config, resolution = _resolve(tmp_path, {"./app": {}}, remoteUser="dev", containerUser="svc")
+
+    # Act
+    build_image(config, resolution, buildah, "out:1")
+
+    # Assert
+    run = next(c for c in fake.calls if c[1] == "run")
+    assert run[2:4] == ["--user", "root"]
+    assert "_REMOTE_USER=dev" in run
+    assert "_CONTAINER_USER=svc" in run
+    assert ["buildah", "config", "--user", "svc", "ctr-1"] in fake.calls
+    label = next(c[3] for c in fake.calls if c[1] == "config" and c[2] == "--label")
+    assert json.loads(label.partition("=")[2])[-1] == {"remoteUser": "dev", "containerUser": "svc"}
