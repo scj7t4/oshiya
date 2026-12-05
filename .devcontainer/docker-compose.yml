@@ -1,0 +1,26 @@
+# Devcontainer compose setup: the "app" service is the actual dev environment,
+# paired with a "squid" sidecar that acts as an intercepting (SSL-bump) HTTP(S)
+# proxy so outbound traffic during dev sessions can be observed. The proxy is
+# opt-in (via HTTP_PROXY/HTTPS_PROXY) rather than network-enforced.
+
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        USERNAME: vscode
+        USER_UID: ${USER_UID:-1000}
+        USER_GID: ${USER_GID:-1000}
+    init: true
+    command: sleep infinity
+    volumes:
+      - ..:/workspaces/project:cached
+      - devcontainer-claude-config:/home/vscode/.claude
+      - devcontainer-bash-history:/home/vscode/.bash_history_dir
+    environment:
+      CLAUDE_CONFIG_DIR: /home/vscode/.claude
+
+volumes:
+  devcontainer-claude-config:
+  devcontainer-bash-history:

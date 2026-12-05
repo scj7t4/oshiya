@@ -1,0 +1,45 @@
+[project]
+name = "oshiya"
+version = "0.1.0"
+description = ""
+authors = [
+    {name = "Stephen Jackson",email = "me@sjcksn.com"}
+]
+requires-python = ">=3.13"
+dependencies = [
+]
+
+[project.scripts]
+oshiya = "oshiya.__main__:main"
+
+
+[build-system]
+requires = ["poetry-core>=2.0.0,<3.0.0"]
+build-backend = "poetry.core.masonry.api"
+
+[dependency-groups]
+dev = [
+    "ruff (>=0.17.6,<0.18.0)",
+    "pre-commit (>=4.7.0,<5.0.0)"
+]
+
+[tool.ruff]
+target-version = "py313"
+line-length = 100
+
+[tool.ruff.lint]
+select = [
+    "E",    # pycodestyle errors
+    "W",    # pycodestyle warnings
+    "F",    # pyflakes
+    "I",    # isort
+    "B",    # flake8-bugbear
+    "UP",   # pyupgrade
+    "SIM",  # flake8-simplify
+    "S",    # flake8-bandit (subprocess safety matters here)
+    "PTH",  # prefer pathlib
+    "RUF",  # ruff-specific
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101"]  # assert is fine in tests
