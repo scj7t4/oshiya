@@ -1,0 +1,97 @@
+import hashlib
+import io
+import json
+import tarfile
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from oshiya.resolve import RegistryClient
+
+LAYER_MEDIA_TYPE = "application/vnd.devcontainers.layer.v1+tar"
+
+
+@dataclass
+class FakeRegistry:
+    """Stands in for ``oras.provider.Registry``: serves canned manifests and blobs.
+
+    ``error`` is raised by every call when set. ``calls`` records each call.
+    """
+
+    insecure: bool = False
+    manifests: dict[str, Any] = field(default_factory=dict)  # target -> manifest
+    blobs: dict[str, bytes] = field(default_factory=dict)  # digest -> content
+    error: Exception | None = None
+    calls: list[tuple[str, ...]] = field(default_factory=list)
+
+    def get_manifest(self, target: str, allowed_media_type: list[str]) -> Any:
+        self.calls.append(("get_manifest", target, *allowed_media_type))
+        if self.error:
+            raise self.error
+        if target not in self.manifests:
+            raise ValueError(f"Issue with {target}: Not Found")
+        return self.manifests[target]
+
+    def download_blob(self, target: str, digest: str, outfile: str) -> str:
+        self.calls.append(("download_blob", target, digest))
+        if self.error:
+            raise self.error
+        Path(outfile).write_bytes(self.blobs[digest])
+        return outfile
+
+    def serve_feature(self, target: str, blob: bytes) -> str:
+        """Serve a manifest for ``target`` whose feature layer is ``blob``; return its digest."""
+        digest = f"sha256:{hashlib.sha256(blob).hexdigest()}"
+        self.manifests[target] = {
+            "schemaVersion": 2,
+            "layers": [{"mediaType": LAYER_MEDIA_TYPE, "digest": digest, "size": len(blob)}],
+        }
+        self.blobs[digest] = blob
+        return digest
+
+
+@pytest.fixture
+def registry() -> FakeRegistry:
+    return FakeRegistry()
+
+
+@pytest.fixture
+def client(registry: FakeRegistry) -> RegistryClient:
+    """A RegistryClient backed by the fake registry, for every insecure flag."""
+
+    def factory(insecure: bool) -> FakeRegistry:
+        registry.insecure = insecure
+        return registry
+
+    return RegistryClient(registry_factory=factory)
+
+
+def _make_tar(files: Mapping[str, bytes]) -> bytes:
+    """Build an in-memory tar archive with the given member names and contents."""
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w") as tar:
+        for name, content in files.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(content)
+            info.mode = 0o755
+            tar.addfile(info, io.BytesIO(content))
+    return buffer.getvalue()
+
+
+@pytest.fixture
+def make_tar() -> Callable[[Mapping[str, bytes]], bytes]:
+    return _make_tar
+
+
+@pytest.fixture
+def feature_tar() -> bytes:
+    """A minimal valid feature layer."""
+    return _make_tar(
+        {
+            "devcontainer-feature.json": json.dumps({"id": "feat"}).encode(),
+            "install.sh": b"#!/bin/sh\necho hi\n",
+        }
+    )

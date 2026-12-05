@@ -18,8 +18,9 @@ devcontainer CLI would produce.
 
 ### In scope (target)
 - `image`: the base image
-- `features`: OCI-referenced features (`ghcr.io/owner/repo/feature:version`)
-  with their option values
+- `features`: OCI-referenced features (`ghcr.io/owner/repo/feature:version`
+  or `@sha256:...`) and local-path features (`./my-feature`, relative to
+  devcontainer.json), with their option values
 - Feature metadata from `devcontainer-feature.json`: `options` (defaults and
   types), `containerEnv`, `dependsOn`, `installsAfter`
 - `overrideFeatureInstallOrder`
@@ -31,8 +32,10 @@ devcontainer CLI would produce.
 - Lifecycle hooks (`postCreateCommand` etc.), because they run at container
   start, not at build time
 - `customizations`, `forwardPorts`, mounts, `runArgs`
-- Local-path features (`./my-feature`) and tarball-URL features, until OCI
-  features work
+- Tarball-URL features (`https://.../feature.tgz`): rejected with an error
+- Deprecated feature forms (bare ids like `node`, absolute paths, GitHub
+  release shorthand): rejected with an error
+- Registry credentials beyond what oras reads from `~/.docker/config.json`
 
 Update these lists as the supported subset changes.
 
@@ -60,6 +63,10 @@ is unclear.
   (`.venv/`) through `poetry.toml`
 - **buildah**, called through its CLI with `subprocess`. Do not add a Python
   binding unless there is a clear reason.
+- **oras** (the `oras` PyPI package) for pulling feature artifacts from OCI
+  registries, wrapped by `oshiya/resolve/oci.py`. It handles tokens, docker
+  credentials and redirects, but does **not** verify blob digests: the fetch
+  code checks size and sha256 itself.
 - **ruff** for linting and formatting (the devcontainer installs the VS Code
   extension). It runs as a pre-commit hook (`.pre-commit-config.yaml`). When
   you bump ruff in `poetry.lock`, bump the hook's `rev` to the same version.
@@ -83,8 +90,9 @@ poetry run oshiya ...     # run the CLI (once an entry point exists)
 - Keep the three stages separate and testable on their own:
   1. **parse**: `devcontainer.json` (JSONC: comments and trailing commas are
      allowed) to a typed config model
-  2. **resolve**: fetch feature metadata and compute options, env vars and
-     install order
+  2. **resolve**: fetch feature artifacts (`resolve/refs.py` classifies the
+     key, `resolve/oci.py` pulls, `resolve/fetch.py` verifies and extracts),
+     then read metadata and compute options, env vars and install order
   3. **build**: drive buildah (`from`, `copy`, `run`, `config`, `commit`)
 - parse and resolve must not need buildah or the network in unit tests. Put
   fixtures under `tests/`.
