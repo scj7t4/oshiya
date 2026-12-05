@@ -263,12 +263,11 @@ def test_commands_reject_invalid_registry(tmp_path: Path, caplog, argv: list[str
     assert "invalid registry" in caplog.text
 
 
-@pytest.mark.parametrize("argv", [[], ["unknown"], ["login"]])
+@pytest.mark.parametrize("argv", [["unknown"], ["login"]])
 def test_run_exits_with_usage_error_for_bad_arguments(argv: list[str]) -> None:
     """
     Preconditions:
-    - Arguments with no command, an unknown command, or a command missing its
-      registry argument.
+    - Arguments with an unknown command, or a command missing its registry argument.
     Steps:
     1. Run the CLI with those arguments.
     Post Conditions:
@@ -280,6 +279,28 @@ def test_run_exits_with_usage_error_for_bad_arguments(argv: list[str]) -> None:
     with pytest.raises(SystemExit) as excinfo:
         cli.run(argv)
     assert excinfo.value.code == 2
+
+
+def test_run_without_a_command_shows_help_listing_commands() -> None:
+    """
+    Preconditions:
+    - No arguments are given.
+    Steps:
+    1. Run the CLI with no arguments, capturing standard output.
+    Post Conditions:
+    - The exit code is 2 (usage error).
+    - The output is the help screen, naming every sub command.
+    """
+    # Arrange
+    stdout = io.StringIO()
+
+    # Act
+    code = cli.run([], stdout=stdout)
+
+    # Assert
+    assert code == 2
+    for command in ("login", "logout", "inspect"):
+        assert command in stdout.getvalue()
 
 
 def _write_features(root: Path, features: dict[str, dict], name: str = "oshiya.json") -> Path:

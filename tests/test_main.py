@@ -27,18 +27,22 @@ def test_main_runs_command_and_returns_its_exit_code(tmp_path: Path) -> None:
 
 
 @pytest.mark.usefixtures("restore_logging")
-def test_main_without_command_exits_with_usage_error() -> None:
+def test_main_without_command_shows_help_and_returns_usage_error(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     """
     Preconditions:
     - The root logger's state is saved so it can be restored after the test.
     Steps:
     1. Call main() with no arguments.
     Post Conditions:
-    - argparse exits with status 2 (usage error).
+    - main() returns 2 (usage error) after printing the help screen.
     """
     # Arrange: handled by the restore_logging fixture
 
-    # Act / Assert
-    with pytest.raises(SystemExit) as excinfo:
-        main([])
-    assert excinfo.value.code == 2
+    # Act
+    exit_code = main([])
+
+    # Assert
+    assert exit_code == 2
+    assert "inspect" in capsys.readouterr().out

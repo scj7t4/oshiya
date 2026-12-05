@@ -42,7 +42,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="oshiya", description="Build Dev Container Features into an OCI image."
     )
-    commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
+    commands = parser.add_subparsers(dest="command", metavar="COMMAND")
 
     authfile_help = (
         "credentials file (default: $REGISTRY_AUTH_FILE or ~/.config/containers/auth.json)"
@@ -106,7 +106,12 @@ def run(
 
     The input sources are parameters so tests can supply them.
     """
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.command is None:
+        # No command given: show the full help, including the command list.
+        (stdout or sys.stdout).write(parser.format_help())
+        return 2
     args.stdin = stdin or sys.stdin
     args.prompt = prompt
     args.prompt_password = prompt_password
