@@ -88,6 +88,42 @@ poetry run oshiya ...     # run the CLI (once an entry point exists)
   3. **build**: drive buildah (`from`, `copy`, `run`, `config`, `commit`)
 - parse and resolve must not need buildah or the network in unit tests. Put
   fixtures under `tests/`.
+- **Every test follows Arrange / Act / Assert (required).**
+  - Mark each section with a comment: `# Arrange`, `# Act`, `# Assert`. If a
+    section is empty (e.g. setup is done entirely by fixtures), keep the
+    comment and say so, e.g. `# Arrange: handled by the restore_logging fixture`.
+  - The test's docstring describes those three sections in plain English, in
+    this format:
+
+    ```python
+    def test_log_level_accepts_lowercase_names(monkeypatch):
+        """
+        Preconditions:
+        - Environment variable LOG_LEVEL is set to "debug".
+        Steps:
+        1. Reload the logging configuration module so it reads LOG_LEVEL.
+        Post Conditions:
+        - LOG_LEVEL is the upper-case level name "DEBUG".
+        """
+        # Arrange
+        monkeypatch.setenv("LOG_LEVEL", "debug")
+
+        # Act
+        importlib.reload(logging_configuration)
+
+        # Assert
+        assert logging_configuration.LOG_LEVEL == "DEBUG"
+    ```
+
+    - **Preconditions**: the state the Arrange section sets up, including
+      state that fixtures provide.
+    - **Steps**: a numbered list of what the Act section does.
+    - **Post Conditions**: what the Assert section checks.
+  - For parametrized tests, describe the parameters in general terms (e.g.
+    "LOG_LEVEL is set to the raw value") rather than one specific case.
+- Tests that call `setup_logger()` (including through `main()`) must use the
+  `restore_logging` fixture from `tests/conftest.py`. Otherwise they strip the
+  handlers pytest uses to capture logs.
 - Wrap buildah calls in one small module so tests can mock it. Always pass
   argument lists, never `shell=True`.
 - Use type hints throughout. Prefer dataclasses or a similar typed model over
@@ -99,6 +135,6 @@ poetry run oshiya ...     # run the CLI (once an entry point exists)
 - The dev environment is the devcontainer in `.devcontainer/` (Debian trixie,
   Python 3.13, buildah from apt). It runs as `vscode` with passwordless sudo.
 - buildah inside a container may need `--storage-driver vfs` and/or
-  `--isolation chroot` (or `BUILDAH_ISOLATION=chroot`). Integration tests that
-  call real buildah should be marked so they can be skipped where buildah
-  cannot run.
+  `--isolation chroot` (or `BUILDAH_ISOLATION=chroot`). Mark integration tests
+  that call real buildah with `@pytest.mark.buildah`, and skip them with
+  `pytest -m "not buildah"`.

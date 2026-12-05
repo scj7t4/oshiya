@@ -20,7 +20,8 @@ build-backend = "poetry.core.masonry.api"
 [dependency-groups]
 dev = [
     "ruff (>=0.17.6,<0.18.0)",
-    "pre-commit (>=4.7.0,<5.0.0)"
+    "pre-commit (>=4.7.0,<5.0.0)",
+    "pytest (>=9.2.0,<10.0.0)"
 ]
 
 [tool.ruff]
@@ -43,3 +44,10 @@ select = [
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101"]  # assert is fine in tests
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = ["--import-mode=importlib", "--strict-markers", "--strict-config"]
+markers = [
+    "buildah: needs a working buildah on the host (deselect with -m 'not buildah')",
+]
