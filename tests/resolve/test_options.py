@@ -1,7 +1,10 @@
+import logging
+from types import SimpleNamespace
+
 import pytest
 
 from oshiya.resolve.metadata import FeatureMetadata
-from oshiya.resolve.options import builtin_env, option_env, option_env_name
+from oshiya.resolve.options import builtin_env, install_env, option_env, option_env_name
 
 
 @pytest.mark.parametrize(
@@ -77,3 +80,50 @@ def test_builtin_env_names_the_remote_and_container_users() -> None:
 
     # Assert
     assert env == {"_REMOTE_USER": "dev", "_CONTAINER_USER": "root"}
+
+
+def test_non_ascii_letters_become_underscores_in_variable_names() -> None:
+    """
+    Preconditions:
+    - An option name containing a non-ASCII letter.
+    Steps:
+    1. Convert it to a variable name.
+    Post Conditions:
+    - The letter becomes "_", so the name is a valid POSIX variable name.
+    """
+    # Arrange: the option name below is the input.
+
+    # Act
+    result = option_env_name("vérsion")
+
+    # Assert
+    assert result == "V_RSION"
+
+
+def test_builtins_win_over_colliding_options_and_a_warning_is_logged(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """
+    Preconditions:
+    - A feature with an option named "_remote_user" set to "evil".
+    - Built-in variables _REMOTE_USER=vscode.
+    Steps:
+    1. Compute the install environment.
+    Post Conditions:
+    - _REMOTE_USER is "vscode" and a warning names the feature and the variable.
+    """
+    # Arrange
+    feature = SimpleNamespace(
+        metadata=FeatureMetadata.model_validate({}),
+        options={"_remote_user": "evil"},
+        fetched=SimpleNamespace(ref=SimpleNamespace(raw="ghcr.io/a/b/c:1")),
+    )
+
+    # Act
+    with caplog.at_level(logging.WARNING):
+        env = install_env(feature, {"_REMOTE_USER": "vscode"})  # type: ignore[arg-type]
+
+    # Assert
+    assert env["_REMOTE_USER"] == "vscode"
+    assert "ghcr.io/a/b/c:1" in caplog.text
+    assert "_REMOTE_USER" in caplog.text

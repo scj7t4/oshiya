@@ -299,9 +299,9 @@ def _build(args: argparse.Namespace) -> int:
 
 def _lock(args: argparse.Namespace) -> int:
     with tempfile.TemporaryDirectory(prefix="oshiya-lock-") as work_dir:
-        config_path, _, resolution, client = _resolve_config(args, Path(work_dir))
+        config_path, _, resolution, _ = _resolve_config(args, Path(work_dir))
     path = args.output or lockfile_path(config_path)
-    lockfile = build_lockfile(resolution, client)
+    lockfile = build_lockfile(resolution)
     path.parent.mkdir(parents=True, exist_ok=True)
     write_lockfile(path, lockfile)
     logger.info("Wrote %s (%d features locked)", path, len(lockfile["features"]))

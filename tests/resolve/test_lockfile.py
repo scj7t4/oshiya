@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from oshiya import cli
+from oshiya.lock import build_lockfile, write_lockfile
 from oshiya.parse import DevContainerConfig
 from oshiya.resolve import LockfileError, read_lockfile, resolve_features
 
@@ -426,3 +427,67 @@ def test_inspect_resolved_features_block_shows_versions_without_a_lockfile(
     assert code == 0
     assert out.getvalue().startswith(f"Resolved features:\n  {app}: 2.0.0 (from registry)\n\n")
     assert "lockfile" not in out.getvalue()
+
+
+def test_read_lockfile_rejects_keys_that_differ_only_in_case(tmp_path: Path) -> None:
+    """
+    Preconditions:
+    - A lockfile has two entries whose keys differ only in letter case.
+    Steps:
+    1. Read the lockfile.
+    Post Conditions:
+    - LockfileError is raised, naming both keys.
+    """
+    # Arrange
+    path = _write(
+        tmp_path / "oshiya-lock.json",
+        {
+            "ghcr.io/o/r/app:1": _entry("ghcr.io/o/r/app"),
+            "GHCR.io/o/r/App:1": _entry("ghcr.io/o/r/app"),
+        },
+    )
+
+    # Act / Assert
+    with pytest.raises(LockfileError) as excinfo:
+        read_lockfile(path)
+    assert "ghcr.io/o/r/app:1" in str(excinfo.value)
+    assert "GHCR.io/o/r/App:1" in str(excinfo.value)
+
+
+def test_two_spellings_of_one_artifact_are_both_locked_and_pinned(
+    registry, client, make_tar: MakeTar, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """
+    Preconditions:
+    - "utils:2.1" and "utils:2" are tags of the same artifact. The config lists the first;
+      "app" depends on the second.
+    Steps:
+    1. Resolve, build the lockfile, write it, read it back and resolve again with it.
+    Post Conditions:
+    - The lockfile has entries for both spellings (and app), with the same digest.
+    - Resolving with it logs no warning about a missing or unused entry.
+    """
+    # Arrange
+    utils21 = serve(registry, make_tar, "utils", tag="2.1")
+    registry.manifests[f"{PREFIX}/utils:2"] = registry.manifests[utils21]
+    utils2 = f"{PREFIX}/utils:2"
+    app = serve(registry, make_tar, "app", dependsOn={utils2: {}})
+    config = DevContainerConfig(image="debian", features={app: {}, utils21: {}})
+    registry.pin(utils21)
+    registry.pin(app)
+    first = resolve_features(config, tmp_path, tmp_path / "work", client)
+
+    # Act
+    content = build_lockfile(first)
+    path = tmp_path / "oshiya-lock.json"
+    write_lockfile(path, content)
+    with caplog.at_level(logging.WARNING):
+        second = resolve_features(config, tmp_path, tmp_path / "work2", client, read_lockfile(path))
+
+    # Assert
+    assert list(content["features"]) == [app, utils2, utils21]
+    assert content["features"][utils2]["resolved"] == content["features"][utils21]["resolved"]
+    assert content["features"][app]["dependsOn"] == [utils2]
+    assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
+    assert second.keys[utils2].locked is not None
+    assert second.keys[utils21].locked is not None

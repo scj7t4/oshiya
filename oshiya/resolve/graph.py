@@ -17,7 +17,7 @@ uses is warned about as stale.
 """
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from oshiya.parse import DevContainerConfig
@@ -61,6 +61,15 @@ class ResolvedFeature:
 
 
 @dataclass(frozen=True)
+class ResolvedKey:
+    """One OCI feature key as written (config key or dependsOn entry) and what it resolved to."""
+
+    fetched: FetchedFeature
+    metadata: FeatureMetadata
+    locked: LockedFeature | None = None  # the lockfile entry it was pulled by, if any
+
+
+@dataclass(frozen=True)
 class Resolution:
     """The resolved feature graph and the install order decided for it."""
 
@@ -68,6 +77,9 @@ class Resolution:
     roots: tuple[NodeId, ...]  # the features the user listed, in listed order
     order: tuple[ResolvedFeature, ...]  # install order
     lockfile: Lockfile | None = None  # the lockfile resolved against, if any
+    # Every OCI key reached (config keys and dependsOn keys), lower-cased. Two spellings of
+    # one artifact are two entries here but one in ``features``.
+    keys: dict[str, ResolvedKey] = field(default_factory=dict)
 
 
 def resolve_features(
@@ -92,7 +104,9 @@ def resolve_features(
         normalize_resource(raw, config_dir) for raw in config.override_feature_install_order or []
     ]
     ordered = compute_install_order([f.node for f in features.values()], override)
-    return Resolution(features, roots, tuple(features[node.node_id] for node in ordered), lockfile)
+    return Resolution(
+        features, roots, tuple(features[node.node_id] for node in ordered), lockfile, walker.keys
+    )
 
 
 def resolve_install_order(
@@ -125,11 +139,23 @@ class _Walker:
         self._ids: dict[tuple[str, OptionsKey], NodeId] = {}
         self._started: set[NodeId] = set()  # nodes added or being added (cycle guard)
         self._features: dict[NodeId, ResolvedFeature] = {}
+        self._keys: dict[str, ResolvedKey] = {}
+        self._metadata: dict[Path, FeatureMetadata] = {}  # read once per fetched folder
 
     @property
     def features(self) -> dict[NodeId, ResolvedFeature]:
         """Every feature added so far, with its dependencies, keyed by node id."""
         return self._features
+
+    @property
+    def keys(self) -> dict[str, ResolvedKey]:
+        """Every OCI key added so far, lower-cased, with what it resolved to."""
+        return self._keys
+
+    def _read_metadata(self, fetched: FetchedFeature, raw: str) -> FeatureMetadata:
+        if fetched.path not in self._metadata:
+            self._metadata[fetched.path] = read_metadata(fetched.path, raw)
+        return self._metadata[fetched.path]
 
     def add(self, raw: str, options: FeatureOptions) -> NodeId:
         """Fetch ``raw`` and its dependencies; return its node id."""
@@ -140,7 +166,9 @@ class _Walker:
         ref = parse_feature_ref(raw, self._config_dir)
         pinned, locked = self._locked(ref)
         fetched = self._fetch(pinned)
-        metadata = read_metadata(fetched.path, raw)
+        metadata = self._read_metadata(fetched, raw)
+        if isinstance(ref, OciFeatureRef):
+            self._keys.setdefault(raw.lower(), ResolvedKey(fetched, metadata, locked))
         version = ref.reference if isinstance(ref, OciFeatureRef) else "local"
         node_id = NodeId.of(ref.resource, version, fetched.digest, options)
         self._ids[memo_key] = node_id
@@ -235,5 +263,5 @@ class _Walker:
                 f"feature {owner!r}: installsAfter {entry!r} could not be fetched: {error}"
             ) from error
         prefix = ref.resource.rsplit("/", 1)[0]
-        aliases = read_metadata(fetched.path, entry).aliases
+        aliases = self._read_metadata(fetched, entry).aliases
         return frozenset({ref.resource, *(f"{prefix}/{alias.lower()}" for alias in aliases)})

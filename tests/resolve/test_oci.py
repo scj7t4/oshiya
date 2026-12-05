@@ -34,7 +34,7 @@ def test_fetch_manifest_asks_oras_for_oci_manifest(registry, client) -> None:
     manifest = client.fetch_manifest(REF)
 
     # Assert
-    assert manifest == {"layers": []}
+    assert manifest.content == {"layers": []}
     assert registry.calls == [("get_manifest", "ghcr.io/owner/repo/feat:1", MANIFEST_TYPE)]
     assert registry.insecure is False
 
@@ -50,15 +50,16 @@ def test_fetch_manifest_uses_digest_target_and_http_for_localhost(registry, clie
     - oras was asked for the @digest target, over plain HTTP (insecure is True).
     """
     # Arrange
-    ref = parse_feature_ref(f"localhost:5000/owner/feat@{DIGEST}", Path("/config"))
-    registry.manifests[f"localhost:5000/owner/feat@{DIGEST}"] = {}
+    registry.manifests["localhost:5000/owner/feat:1"] = {}
+    digest = registry.pin("localhost:5000/owner/feat:1")
+    ref = parse_feature_ref(f"localhost:5000/owner/feat@{digest}", Path("/config"))
 
     # Act
     client.fetch_manifest(ref)
 
     # Assert
     assert registry.calls == [
-        ("get_manifest", f"localhost:5000/owner/feat@{DIGEST}", MANIFEST_TYPE)
+        ("get_manifest", f"localhost:5000/owner/feat@{digest}", MANIFEST_TYPE)
     ]
     assert registry.insecure is True
 
@@ -363,14 +364,14 @@ def test_other_registry_failures_have_no_login_hint(registry, client, error: Exc
     assert "oshiya login" not in str(excinfo.value)
 
 
-def test_manifest_digest_hashes_the_raw_manifest(registry, client) -> None:
+def test_fetch_manifest_returns_the_digest_of_the_bytes_served(registry, client) -> None:
     """
     Preconditions:
     - The fake registry serves a manifest for the ref's tag.
     Steps:
-    1. Ask RegistryClient.manifest_digest for the digest.
+    1. Fetch the manifest with RegistryClient.fetch_manifest.
     Post Conditions:
-    - It is the sha256 of the bytes the registry served, and the request used GET.
+    - The digest is the sha256 of the served bytes, from a single request.
     """
     # Arrange
     manifest = {"layers": []}
@@ -378,19 +379,37 @@ def test_manifest_digest_hashes_the_raw_manifest(registry, client) -> None:
     body = json.dumps(manifest, sort_keys=True).encode()
 
     # Act
-    digest = client.manifest_digest(REF)
+    fetched = client.fetch_manifest(REF)
 
     # Assert
-    assert digest == f"sha256:{hashlib.sha256(body).hexdigest()}"
-    assert registry.calls[-1][2] == "GET"
+    assert fetched.digest == f"sha256:{hashlib.sha256(body).hexdigest()}"
+    assert len(registry.calls) == 1
 
 
-def test_manifest_digest_of_a_missing_manifest_names_the_feature(registry, client) -> None:
+def test_fetch_manifest_rejects_bytes_that_do_not_match_the_pinned_digest(registry, client) -> None:
+    """
+    Preconditions:
+    - A ref is pinned to a digest, but the registry serves other bytes for it.
+    Steps:
+    1. Fetch the manifest.
+    Post Conditions:
+    - RegistryError is raised, naming the feature ref and both digests.
+    """
+    # Arrange
+    ref = parse_feature_ref(f"ghcr.io/owner/repo/feat@{DIGEST}", Path("/config"))
+    registry.manifests[f"ghcr.io/owner/repo/feat@{DIGEST}"] = {"layers": []}
+
+    # Act / Assert
+    with pytest.raises(RegistryError, match=re.escape(DIGEST)):
+        client.fetch_manifest(ref)
+
+
+def test_fetch_manifest_of_a_missing_manifest_names_the_feature(registry, client) -> None:
     """
     Preconditions:
     - The fake registry has no manifest for the ref.
     Steps:
-    1. Ask for the manifest digest.
+    1. Fetch the manifest.
     Post Conditions:
     - RegistryError is raised, naming the feature ref.
     """
@@ -398,4 +417,4 @@ def test_manifest_digest_of_a_missing_manifest_names_the_feature(registry, clien
 
     # Act / Assert
     with pytest.raises(RegistryError, match=re.escape("ghcr.io/owner/repo/feat:1")):
-        client.manifest_digest(REF)
+        client.fetch_manifest(REF)

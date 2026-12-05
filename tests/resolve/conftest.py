@@ -1,7 +1,6 @@
 import hashlib
 import io
 import json
-import re
 import tarfile
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -32,27 +31,25 @@ class FakeRegistry:
     calls: list[tuple[str, ...]] = field(default_factory=list)
     prefix: str = "https"
 
-    def get_manifest(self, target: str, allowed_media_type: list[str]) -> Any:
-        self.calls.append(("get_manifest", target, *allowed_media_type))
-        if self.error:
-            raise self.error
-        if target not in self.manifests:
-            raise ValueError(f"Issue with {target}: Not Found")
-        return self.manifests[target]
-
     def do_request(self, url: str, method: str, headers: dict[str, str] | None = None) -> Any:
-        """Serve the raw manifest bytes for the target in ``url`` (404 when unknown)."""
-        self.calls.append(("do_request", url, method))
+        """Serve the raw manifest bytes for the manifest ``url`` (404 when unknown).
+
+        Recorded in ``calls`` as ("get_manifest", target, accept) with the target as
+        registry/repository:tag or registry/repository@digest.
+        """
+        assert method == "GET"
+        repository_url, _, reference = url.removeprefix(f"{self.prefix}://").partition(
+            "/manifests/"
+        )
+        registry_and_repo = repository_url.replace("/v2/", "/", 1)
+        separator = "@" if reference.startswith("sha256:") else ":"
+        target = f"{registry_and_repo}{separator}{reference}"
+        self.calls.append(("get_manifest", target, (headers or {}).get("Accept", "")))
         if self.error:
             raise self.error
-        target = url.removeprefix(f"{self.prefix}://").replace("/v2/", "/", 1)
-        target = re.sub(r"/manifests/", "/", target, count=1)
-        # The manifest url is registry/v2/<repo>/manifests/<ref>; map it back to repo:ref.
-        for known, manifest in self.manifests.items():
-            registry_and_repo, _, reference = known.replace("@", ":", 1).rpartition(":")
-            if target == f"{registry_and_repo}/{reference}":
-                body = json.dumps(manifest, sort_keys=True).encode()
-                return SimpleNamespace(status_code=200, reason="OK", content=body)
+        if target in self.manifests:
+            body = json.dumps(self.manifests[target], sort_keys=True).encode()
+            return SimpleNamespace(status_code=200, reason="OK", content=body)
         return SimpleNamespace(status_code=404, reason="Not Found", content=b"")
 
     def download_blob(self, target: str, digest: str, outfile: str) -> str:

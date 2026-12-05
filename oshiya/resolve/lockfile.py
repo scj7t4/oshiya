@@ -78,6 +78,12 @@ def read_lockfile(path: Path) -> Lockfile:
         if not isinstance(depends_on, list) or not all(isinstance(d, str) for d in depends_on):
             raise LockfileError(f"{where}: 'dependsOn' must be a list of strings")
         version = entry.get("version")
+        if key.lower() in features:
+            other = next(k for k in entries if k != key and k.lower() == key.lower())
+            raise LockfileError(
+                f"lockfile {path}: entries {other!r} and {key!r} differ only in case; "
+                "keys are matched case-insensitively, so keep one"
+            )
         features[key.lower()] = LockedFeature(
             resource=match["resource"],
             digest=match["digest"],

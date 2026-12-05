@@ -2,8 +2,10 @@
 
 For each feature:
 
-1. ``buildah config --env`` applies the feature's ``containerEnv`` (``${VAR}`` is
-   expanded against the image's environment so far, as a Dockerfile ``ENV`` would), so
+1. ``buildah config --env`` applies the feature's ``containerEnv`` (``$VAR``, ``${VAR}``,
+   ``${VAR:-word}`` and ``${VAR:+word}`` are expanded against the image's environment so
+   far, and ``\\$`` is a literal ``$``, as a Dockerfile ``ENV`` would; other ``${...}``
+   forms are an error), so
    its own ``install.sh`` and later features see it.
 2. ``buildah copy`` puts the feature's folder in the container.
 3. ``buildah run`` runs ``install.sh`` as root with the options and built-in user
@@ -67,12 +69,71 @@ exit $status
 ROOT = "root"
 _USER_KEYS = ("remoteUser", "containerUser")
 
-_VARIABLE = re.compile(r"\$\{(\w+)\}|\$(\w+)")
+_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_DIGITS = re.compile(r"[0-9]+")  # a positional parameter, as Docker reads $1
+# The devcontainer CLI writes the value in double quotes, where a backslash escapes only
+# these characters; before anything else it is kept as it is.
+_ESCAPABLE = ("$", '"', "\\")
 
 
 def expand_env(value: str, env: Mapping[str, str]) -> str:
-    """Replace ``$VAR`` and ``${VAR}`` with their value in ``env`` (empty when unset)."""
-    return _VARIABLE.sub(lambda m: env.get(m.group(1) or m.group(2), ""), value)
+    """Expand ``value`` against ``env`` the way a Dockerfile ``ENV`` line does.
+
+    The devcontainer CLI writes ``containerEnv`` as ``ENV``, so Docker's substitution
+    rules apply: ``$VAR`` and ``${VAR}`` (empty when unset), ``${VAR:-word}`` (``word``
+    when VAR is unset or empty), ``${VAR:+word}`` (``word`` when VAR is set and non-empty,
+    else empty; ``word`` may contain variables), and ``$1`` style positional names (always
+    empty). As inside a double-quoted ``ENV`` value, a backslash before ``$``, ``"`` or a
+    backslash makes it literal and is otherwise kept. A ``$`` not followed by a name, digit
+    or ``{`` stays literal. Any other ``${...}`` form raises ``BuildError``.
+    """
+    result, _ = _expand(value, 0, env, in_braces=False)
+    return result
+
+
+def _expand(value: str, pos: int, env: Mapping[str, str], *, in_braces: bool) -> tuple[str, int]:
+    """Expand from ``pos``; inside braces stop at the closing ``}`` and return past it."""
+    out: list[str] = []
+    while pos < len(value):
+        char = value[pos]
+        if in_braces and char == "}":
+            return "".join(out), pos + 1
+        if char == "\\" and value[pos + 1 : pos + 2] in _ESCAPABLE:
+            out.append(value[pos + 1])
+            pos += 2
+        elif char == "$" and (digits := _DIGITS.match(value, pos + 1)):
+            out.append(env.get(digits.group(), ""))
+            pos = digits.end()
+        elif char == "$" and value[pos + 1 : pos + 2] == "{":
+            text, pos = _expand_braced(value, pos + 2, env)
+            out.append(text)
+        elif char == "$" and (name := _NAME.match(value, pos + 1)):
+            out.append(env.get(name.group(), ""))
+            pos = name.end()
+        else:
+            out.append(char)
+            pos += 1
+    if in_braces:
+        raise BuildError(f"unterminated '${{' in {value!r}")
+    return "".join(out), pos
+
+
+def _expand_braced(value: str, pos: int, env: Mapping[str, str]) -> tuple[str, int]:
+    """Expand the inside of ``${...}``, starting just after the ``{``."""
+    name = _NAME.match(value, pos)
+    if name is None:
+        raise BuildError(f"unsupported variable expansion in {value!r}")
+    var, pos = name.group(), name.end()
+    current = env.get(var, "")
+    if value[pos : pos + 1] == "}":
+        return current, pos + 1
+    modifier = value[pos : pos + 2]
+    if modifier not in (":-", ":+"):
+        raise BuildError(f"unsupported variable expansion '${{{var}...}}' in {value!r}")
+    word, pos = _expand(value, pos + 2, env, in_braces=True)
+    if modifier == ":-":
+        return (current or word), pos
+    return (word if current else ""), pos
 
 
 def check_installable(resolution: Resolution) -> None:
@@ -229,7 +290,12 @@ def _apply_container_env(
 ) -> None:
     updates = {}
     for key, value in feature.metadata.container_env.items():
-        updates[key] = expand_env(value, image_env)
+        try:
+            updates[key] = expand_env(value, image_env)
+        except BuildError as error:
+            raise BuildError(
+                f"feature {feature.fetched.ref.raw!r}: containerEnv {key!r}: {error}"
+            ) from error
         image_env[key] = updates[key]
     buildah.set_env(container, updates)
 

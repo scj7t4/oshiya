@@ -49,6 +49,66 @@ def test_expand_env_replaces_both_variable_forms_and_blanks_unknown_ones() -> No
     assert result == "/opt/x:/bin:/bin:"
 
 
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("${FOO:-def}:$PATH", "def:/bin"),
+        ("${SET:-def}", "val"),
+        ("${EMPTY:-def}", "def"),
+        ("${SET:+alt}", "alt"),
+        ("${EMPTY:+alt}", ""),
+        ("${NOPE:+alt}", ""),
+        ("${NOPE:-$PATH/x}", "/bin/x"),
+        ("${NOPE:-${SET:-z}}", "val"),
+        ("${SET:+${PATH}:y}", "/bin:y"),
+        ("\\$PATH", "$PATH"),
+        ("\\${PATH}", "${PATH}"),
+        ("a\\\\b", "a\\b"),
+        ('say \\"hi\\"', 'say "hi"'),
+        ("C:\\x\\n", "C:\\x\\n"),
+        ("end\\", "end\\"),
+        ("$1/x", "/x"),
+        ("cost $ 5 $", "cost $ 5 $"),
+    ],
+)
+def test_expand_env_follows_dockerfile_substitution_rules(value: str, expected: str) -> None:
+    """
+    Preconditions:
+    - An environment defines PATH and SET, and EMPTY is set to the empty string.
+    - The value uses a default or alternative modifier, nesting, a positional name, a
+      backslash (escaping or literal) or a bare "$".
+    Steps:
+    1. Expand the value.
+    Post Conditions:
+    - The result is what a Dockerfile ENV line would produce.
+    """
+    # Arrange
+    env = {"PATH": "/bin", "SET": "val", "EMPTY": ""}
+
+    # Act
+    result = expand_env(value, env)
+
+    # Assert
+    assert result == expected
+
+
+@pytest.mark.parametrize("value", ["${X?err}", "${#X}", "${X", "${X:-open", "${}", "${X:=d}"])
+def test_expand_env_rejects_other_brace_forms(value: str) -> None:
+    """
+    Preconditions:
+    - A value uses an unsupported or malformed ${...} form.
+    Steps:
+    1. Expand the value.
+    Post Conditions:
+    - BuildError is raised instead of passing the text through.
+    """
+    # Arrange: nothing beyond the parametrized value.
+
+    # Act / Assert
+    with pytest.raises(BuildError):
+        expand_env(value, {})
+
+
 def test_each_feature_becomes_its_own_layer_in_install_order(
     tmp_path: Path, buildah: Buildah, fake: FakeBuildah
 ) -> None:
@@ -177,6 +237,30 @@ def test_container_env_is_expanded_and_set_before_that_features_install(
     # Assert
     assert fake.subcommands()[2:5] == ["config", "copy", "run"]
     assert fake.calls[2] == ["buildah", "config", "--env", "PATH=/opt/x:/usr/bin", "ctr-1"]
+
+
+def test_unsupported_container_env_expansion_fails_naming_feature_and_key(
+    tmp_path: Path, buildah: Buildah, fake: FakeBuildah
+) -> None:
+    """
+    Preconditions:
+    - A feature's containerEnv value for "MYVAR" uses the unsupported form "${X?err}".
+    Steps:
+    1. Build the image.
+    Post Conditions:
+    - BuildError is raised and its message names the feature ref and "MYVAR".
+    """
+    # Arrange
+    _feature(tmp_path, "app", {"containerEnv": {"MYVAR": "${X?err}"}})
+    config, resolution = _resolve(tmp_path, {"./app": {}})
+
+    # Act
+    with pytest.raises(BuildError) as raised:
+        build_image(config, resolution, buildah, "out:1")
+
+    # Assert
+    assert "'./app'" in str(raised.value)
+    assert "'MYVAR'" in str(raised.value)
 
 
 def test_metadata_label_is_appended_to_the_base_images_label(

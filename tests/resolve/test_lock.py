@@ -69,7 +69,7 @@ def test_build_lockfile_records_version_resolved_integrity_and_dependencies(
     resolution = resolve_features(config, tmp_path, tmp_path / "work", client)
 
     # Act
-    lockfile = build_lockfile(resolution, client)
+    lockfile = build_lockfile(resolution)
 
     # Assert
     assert list(lockfile["features"]) == [NODE, UTILS]
@@ -108,7 +108,7 @@ def test_build_lockfile_lowercases_keys_and_dependencies(
     resolution = resolve_features(config, tmp_path, tmp_path / "work", client)
 
     # Act
-    lockfile = build_lockfile(resolution, client)
+    lockfile = build_lockfile(resolution)
 
     # Assert
     assert list(lockfile["features"]) == [NODE, UTILS]
@@ -127,15 +127,15 @@ def test_build_lockfile_keeps_a_digest_pinned_ref_as_is(
     - "resolved" carries that digest and no extra manifest request was made.
     """
     # Arrange
-    digest = "sha256:" + "b" * 64
+    _serve(registry, make_tar, "ghcr.io/owner/repo/node:1", {"id": "node"})
+    digest = registry.pin("ghcr.io/owner/repo/node:1")
     key = f"ghcr.io/owner/repo/node@{digest}"
-    _serve(registry, make_tar, key, {"id": "node"})
     config = DevContainerConfig.model_validate({"image": "debian", "features": {key: {}}})
     resolution = resolve_features(config, tmp_path, tmp_path / "work", client)
     registry.calls.clear()
 
     # Act
-    lockfile = build_lockfile(resolution, client)
+    lockfile = build_lockfile(resolution)
 
     # Assert
     assert lockfile["features"][key]["resolved"] == f"ghcr.io/owner/repo/node@{digest}"

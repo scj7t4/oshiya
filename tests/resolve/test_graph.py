@@ -10,6 +10,8 @@ from oshiya.resolve import (
     FeatureFetchError,
     FeatureMetadataError,
     FeatureOrderError,
+    read_lockfile,
+    resolve_features,
     resolve_install_order,
 )
 
@@ -363,3 +365,66 @@ def test_resolve_exposes_given_options_on_each_feature(
     # Assert
     assert feature.options == {"x": "1"}
     assert feature.node.options == {"x": "1"}
+
+
+def test_resolve_warns_once_about_unsupported_keys_of_a_feature_used_twice(
+    registry, client, make_tar: MakeTar, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """
+    Preconditions:
+    - "tool" has an unsupported metadata key ("bogusKey").
+    - The user lists it, and "app" depends on it with different options.
+    Steps:
+    1. Resolve the install order.
+    Post Conditions:
+    - The unsupported-key warning is logged once, not once per use.
+    """
+    # Arrange
+    tool = serve(registry, make_tar, "tool", bogusKey=1, options={"x": {"type": "string"}})
+    app = serve(registry, make_tar, "app", dependsOn={tool: {"x": "b"}})
+    config = DevContainerConfig(image="debian", features={tool: {"x": "a"}, app: {}})
+
+    # Act
+    with caplog.at_level(logging.WARNING):
+        resolved = resolve_install_order(config, tmp_path, tmp_path / "work", client)
+
+    # Assert
+    assert ids(resolved).count("tool") == 2
+    assert len([r for r in caplog.records if "bogusKey" in r.getMessage()]) == 1
+
+
+def test_resolve_extracts_a_pinned_and_an_unpinned_ref_with_the_same_key_apart(
+    registry, client, make_tar: MakeTar, tmp_path: Path
+) -> None:
+    """
+    Preconditions:
+    - "base" 1.0.0 was locked; the "latest" tag now serves 2.0.0.
+    - The user lists "base" without a tag (pinned by the lockfile); "other" lists the
+      identical string in installsAfter (fetched from the tag).
+    Steps:
+    1. Resolve the features with the lockfile.
+    Post Conditions:
+    - The folder of the locked "base" still holds 1.0.0, matching its metadata.
+    """
+    # Arrange
+    base = f"{PREFIX}/base"
+    serve(registry, make_tar, "base", tag="latest", version="1.0.0")
+    old = registry.pin(f"{base}:latest")
+    serve(registry, make_tar, "base", tag="latest", version="2.0.0")
+    other = serve(registry, make_tar, "other", installsAfter=[base])
+    lock_path = tmp_path / "oshiya-lock.json"
+    lock_path.write_text(
+        json.dumps({"features": {base: {"resolved": f"{base}@{old}", "integrity": old}}})
+    )
+    config = DevContainerConfig(image="debian", features={base: {}, other: {}})
+
+    # Act
+    resolution = resolve_features(
+        config, tmp_path, tmp_path / "work", client, read_lockfile(lock_path)
+    )
+
+    # Assert
+    locked = next(f for f in resolution.order if f.fetched.ref.raw == base)
+    on_disk = json.loads((locked.fetched.path / "devcontainer-feature.json").read_text())
+    assert locked.metadata.version == "1.0.0"
+    assert on_disk["version"] == "1.0.0"

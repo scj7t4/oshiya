@@ -34,6 +34,7 @@ class FetchedFeature:
     ref: FeatureRef
     path: Path  # directory containing devcontainer-feature.json
     digest: str | None = None  # the layer digest, for OCI features
+    manifest_digest: str | None = None  # digest of the manifest the layer came from
 
 
 def collect_features(
@@ -70,10 +71,14 @@ def _use_local(ref: LocalFeatureRef) -> FetchedFeature:
 
 def _pull_oci(ref: OciFeatureRef, work_dir: Path, client: RegistryClient) -> FetchedFeature:
     logger.info("Fetching feature %s", ref.raw)
-    layer = _feature_layer(ref, client.fetch_manifest(ref))
+    manifest = client.fetch_manifest(ref)
+    layer = _feature_layer(ref, manifest.content)
     digest: str = layer["digest"]
 
-    dest = work_dir / f"{ref.id}-{hashlib.sha256(ref.raw.encode()).hexdigest()[:12]}"
+    # Keyed on what is pulled (repository and manifest digest), not on the key as written:
+    # a pinned and an unpinned ref with the same key must not share a folder.
+    identity = f"{ref.registry}/{ref.repository}@{manifest.digest}"
+    dest = work_dir / f"{ref.id}-{hashlib.sha256(identity.encode()).hexdigest()[:12]}"
     if dest.exists():
         shutil.rmtree(dest)
     dest.mkdir(parents=True)
@@ -93,7 +98,7 @@ def _pull_oci(ref: OciFeatureRef, work_dir: Path, client: RegistryClient) -> Fet
 
     _require_metadata(ref, dest)
     logger.debug("Extracted feature %s (%s) to %s", ref.raw, digest, dest)
-    return FetchedFeature(ref=ref, path=dest, digest=digest)
+    return FetchedFeature(ref=ref, path=dest, digest=digest, manifest_digest=manifest.digest)
 
 
 def _verify_blob(ref: OciFeatureRef, archive: Path, digest: str, size: int) -> None:

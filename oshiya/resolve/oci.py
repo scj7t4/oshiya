@@ -9,7 +9,9 @@ whatever oras finds in ``~/.docker/config.json``.
 """
 
 import hashlib
+import json
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -36,6 +38,12 @@ _AUTH_FAILURE_WORDS = ("request for authentication", ": unauthorized", ": forbid
 
 class RegistryError(Exception):
     """A registry request failed; the message names the feature ref."""
+
+
+@dataclass(frozen=True)
+class FetchedManifest:
+    content: dict[str, Any]  # the parsed manifest
+    digest: str  # sha256:<hex> of the exact bytes ``content`` was parsed from
 
 
 class _StoredCredentialsAuth(oras.auth.TokenAuth):
@@ -75,27 +83,13 @@ class RegistryClient:
         self._registries: dict[str, Any] = {}
         self._logged_in: set[str] = set()  # hosts with credentials in the auth file
 
-    def fetch_manifest(self, ref: OciFeatureRef) -> dict[str, Any]:
-        try:
-            manifest = self._registry(ref).get_manifest(
-                _target(ref), allowed_media_type=[OCI_MANIFEST_MEDIA_TYPE]
-            )
-        except _ORAS_ERRORS as error:
-            raise RegistryError(
-                f"feature {ref.raw!r}: cannot fetch manifest: {error}{self._hint(ref, error)}"
-            ) from error
-        if not isinstance(manifest, dict):
-            raise RegistryError(f"feature {ref.raw!r}: manifest is not a JSON object")
-        return manifest
+    def fetch_manifest(self, ref: OciFeatureRef) -> FetchedManifest:
+        """The feature's manifest and the sha256 digest of its exact bytes.
 
-    def manifest_digest(self, ref: OciFeatureRef) -> str:
-        """The sha256 digest of the feature's manifest, as ``sha256:<hex>``.
-
-        A ref pinned by digest already says it. Otherwise the manifest is requested
-        again and its raw bytes are hashed, because ``fetch_manifest`` returns parsed JSON.
+        The raw bytes are requested once and hashed, so the digest always belongs to the
+        manifest whose layer is pulled, even if a tag moves meanwhile. A ref pinned by
+        digest must match the bytes served.
         """
-        if ref.reference.startswith("sha256:"):
-            return ref.reference
         registry = self._registry(ref)
         try:
             container = oras.container.Container(_target(ref))
@@ -104,11 +98,19 @@ class RegistryClient:
             response = registry.do_request(url, "GET", headers={"Accept": OCI_MANIFEST_MEDIA_TYPE})
             if response.status_code != 200:
                 raise ValueError(f"Issue with {url}: {response.reason}")
-        except _ORAS_ERRORS as error:
+            manifest = json.loads(response.content)
+        except _ORAS_ERRORS as error:  # json.JSONDecodeError is a ValueError
             raise RegistryError(
                 f"feature {ref.raw!r}: cannot fetch manifest: {error}{self._hint(ref, error)}"
             ) from error
-        return f"sha256:{hashlib.sha256(response.content).hexdigest()}"
+        if not isinstance(manifest, dict):
+            raise RegistryError(f"feature {ref.raw!r}: manifest is not a JSON object")
+        digest = f"sha256:{hashlib.sha256(response.content).hexdigest()}"
+        if ref.reference.startswith("sha256:") and ref.reference != digest:
+            raise RegistryError(
+                f"feature {ref.raw!r}: manifest digest is {digest}, expected {ref.reference}"
+            )
+        return FetchedManifest(manifest, digest)
 
     def download_blob(self, ref: OciFeatureRef, digest: str, outfile: Path) -> None:
         try:

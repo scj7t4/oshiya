@@ -4,6 +4,7 @@ from oshiya.resolve.fetch import FeatureFetchError, FetchedFeature, collect_feat
 from oshiya.resolve.graph import (
     Resolution,
     ResolvedFeature,
+    ResolvedKey,
     resolve_features,
     resolve_install_order,
 )
@@ -66,6 +67,7 @@ __all__ = [
     "RegistryError",
     "Resolution",
     "ResolvedFeature",
+    "ResolvedKey",
     "build_label",
     "collect_features",
     "compute_install_order",

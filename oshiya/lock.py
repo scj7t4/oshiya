@@ -24,25 +24,29 @@ import json
 from pathlib import Path
 from typing import Any
 
-from oshiya.resolve import OciFeatureRef, RegistryClient, Resolution
+from oshiya.resolve import OciFeatureRef, Resolution
 
 
-def build_lockfile(resolution: Resolution, client: RegistryClient) -> dict[str, Any]:
-    """The lockfile content for a resolution; asks the registry for each manifest digest."""
+def build_lockfile(resolution: Resolution) -> dict[str, Any]:
+    """The lockfile content for a resolution: one entry for every OCI key it reached.
+
+    The manifest digest is the one of the manifest whose layer was pulled, so version,
+    dependsOn and digest always describe the same artifact.
+    """
     entries: dict[str, dict[str, Any]] = {}
-    for feature in resolution.features.values():
-        ref = feature.fetched.ref
-        if not isinstance(ref, OciFeatureRef) or ref.raw.lower() in entries:
+    for key, resolved in resolution.keys.items():
+        ref = resolved.fetched.ref
+        manifest_digest = resolved.fetched.manifest_digest
+        if not isinstance(ref, OciFeatureRef) or manifest_digest is None:
             continue  # local features are not locked
         entry: dict[str, Any] = {}
-        if feature.metadata.version:
-            entry["version"] = feature.metadata.version
-        manifest_digest = client.manifest_digest(ref)
+        if resolved.metadata.version:
+            entry["version"] = resolved.metadata.version
         entry["resolved"] = f"{ref.resource}@{manifest_digest}"
         entry["integrity"] = manifest_digest
-        if feature.metadata.depends_on:
-            entry["dependsOn"] = [key.lower() for key in feature.metadata.depends_on]
-        entries[ref.raw.lower()] = entry
+        if resolved.metadata.depends_on:
+            entry["dependsOn"] = [dep.lower() for dep in resolved.metadata.depends_on]
+        entries[key] = entry
     return {"features": dict(sorted(entries.items()))}
 
 

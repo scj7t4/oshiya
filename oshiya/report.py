@@ -37,7 +37,8 @@ def _resolved_block(resolution: Resolution) -> list[str]:
     lines = [
         f"Resolved features (lockfile: {lockfile.path}):" if lockfile else "Resolved features:"
     ]
-    used: set[str] = set()
+    # The same keys the walker counted as used when it warned about stale entries.
+    used = {key for key, resolved in resolution.keys.items() if resolved.locked}
     for feature in sorted(resolution.order, key=lambda f: f.fetched.ref.raw.lower()):
         ref = feature.fetched.ref
         locked = feature.locked
@@ -46,7 +47,6 @@ def _resolved_block(resolution: Resolution) -> list[str]:
         if not isinstance(ref, OciFeatureRef):
             text += "(local)"
         elif locked:
-            used.add(ref.raw.lower())
             text += f"{locked.digest} (from lockfile)"
         elif lockfile:
             text += "(from registry; not in lockfile)"

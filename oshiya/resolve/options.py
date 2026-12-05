@@ -3,7 +3,7 @@
 Follows the devcontainer CLI: each option becomes a variable named after it, the
 user's values over the feature's defaults, plus the built-in user variables.
 
-- The name is upper-cased, characters other than letters, digits and ``_`` become
+- The name is upper-cased, characters other than ASCII letters, digits and ``_`` become
   ``_``, and leading digits and underscores collapse to one ``_``.
 - Booleans are written ``true`` / ``false``.
 - An option with no value and no default is not set.
@@ -25,7 +25,7 @@ logger = logging.getLogger(__name__)
 
 def option_env_name(option: str) -> str:
     """The environment variable name for an option name."""
-    return re.sub(r"^[\d_]+", "_", re.sub(r"[^\w]", "_", option)).upper()
+    return re.sub(r"^[\d_]+", "_", re.sub(r"[^A-Za-z0-9_]", "_", option)).upper()
 
 
 def _text(value: str | bool) -> str:
@@ -60,7 +60,12 @@ def builtin_env(remote_user: str, container_user: str) -> dict[str, str]:
 
 def install_env(feature: ResolvedFeature, builtins: Mapping[str, str]) -> dict[str, str]:
     """The full environment for one feature's install: built-ins, then its options."""
-    return {
-        **builtins,
-        **option_env(feature.metadata, feature.options, feature.fetched.ref.raw),
-    }
+    name = feature.fetched.ref.raw
+    env = option_env(feature.metadata, feature.options, name)
+    for key in sorted(env.keys() & builtins.keys()):
+        logger.warning(
+            "feature %r: an option's variable %s collides with a built-in and is ignored",
+            name,
+            key,
+        )
+    return {**env, **builtins}
