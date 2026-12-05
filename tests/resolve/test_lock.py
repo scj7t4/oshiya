@@ -192,6 +192,34 @@ def test_lock_command_writes_the_lockfile_next_to_the_config(
     assert written["features"][NODE]["version"] == "1.0.0"
 
 
+def test_lock_command_writes_to_the_output_path_instead(
+    registry, client, make_tar, tmp_path: Path
+) -> None:
+    """
+    Preconditions:
+    - A config lists an OCI feature the fake registry serves.
+    - The output path is in a folder that does not exist yet.
+    Steps:
+    1. Run "lock <config> -o <output>".
+    Post Conditions:
+    - The exit code is 0, the lockfile is at the output path, and none is next to the config.
+    """
+    # Arrange
+    _serve(registry, make_tar, "ghcr.io/owner/repo/node:1", {"id": "node", "version": "1.0.0"})
+    config = tmp_path / ".devcontainer" / "oshiya.json"
+    config.parent.mkdir()
+    config.write_text(json.dumps({"image": "debian", "features": {NODE: {}}}))
+    output = tmp_path / "locks" / "custom.json"
+
+    # Act
+    code = cli.run(["lock", str(config), "-o", str(output)], registry_client=client)
+
+    # Assert
+    assert code == 0
+    assert list(json.loads(output.read_text())["features"]) == [NODE]
+    assert not (config.parent / "oshiya-lock.json").exists()
+
+
 def test_lock_command_reports_a_missing_config_and_writes_nothing(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:

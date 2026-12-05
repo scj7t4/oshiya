@@ -138,8 +138,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="write a lockfile recording what each feature resolved to",
         description=(
             "Fetch every OCI feature listed in the config (and what they depend on) and "
-            "write oshiya-lock.json next to the config, in the devcontainer lockfile "
-            "format."
+            "write oshiya-lock.json next to the config (or to --output), in the "
+            "devcontainer lockfile format."
         ),
     )
     lock.add_argument(
@@ -147,6 +147,13 @@ def build_parser() -> argparse.ArgumentParser:
         nargs="?",
         type=Path,
         help=f"path to the config file (default: {DEFAULT_CONFIG_PATH})",
+    )
+    lock.add_argument(
+        "-o",
+        "--output",
+        type=Path,
+        help="where to write the lockfile (default: oshiya-lock.json next to the config); "
+        "pass it to 'inspect' and 'build' with --lockfile",
     )
     lock.add_argument("--authfile", type=Path, help=authfile_help)
     lock.set_defaults(handler=_lock)
@@ -286,8 +293,9 @@ def _build(args: argparse.Namespace) -> int:
 def _lock(args: argparse.Namespace) -> int:
     with tempfile.TemporaryDirectory(prefix="oshiya-lock-") as work_dir:
         config_path, _, resolution, client = _resolve_config(args, Path(work_dir))
-    path = lockfile_path(config_path)
+    path = args.output or lockfile_path(config_path)
     lockfile = build_lockfile(resolution, client)
+    path.parent.mkdir(parents=True, exist_ok=True)
     write_lockfile(path, lockfile)
     logger.info("Wrote %s (%d features locked)", path, len(lockfile["features"]))
     return 0

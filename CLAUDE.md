@@ -49,8 +49,9 @@ devcontainer CLI would produce.
   then `config --label devcontainer.metadata=...` (appended to the base image's) and `commit`.
   Env vars come from `resolve/options.py`. Unit tests use a fake subprocess runner
 - `remoteUser` / `containerUser`, as far as they affect feature install
-  (`_REMOTE_USER`, `_CONTAINER_USER` and related env vars). Not in the config model yet:
-  both are root for now
+  (`_REMOTE_USER`, `_CONTAINER_USER` and related env vars). Both are in the config model;
+  when unset they come from the base image's `devcontainer.metadata` label, then its `USER`,
+  then root (`resolve_users` in `build/image.py`). Installs themselves always run as root
 
 ### Out of scope (for now)
 - `dockerComposeFile`, `build.dockerfile` (image-only to start)
@@ -107,7 +108,7 @@ poetry run ruff format .             # format
 poetry run pre-commit run --all-files  # run every hook by hand
 poetry run oshiya login ghcr.io -u USER   # save registry credentials (prompts)
 poetry run oshiya logout ghcr.io          # forget them
-poetry run oshiya lock [PATH]            # write oshiya-lock.json next to the config
+poetry run oshiya lock [PATH] [-o FILE]  # write oshiya-lock.json next to the config (or to FILE)
 poetry run oshiya inspect [PATH] [-l LOCKFILE]  # feature tree and install order (default .devcontainer/oshiya.json)
 poetry run oshiya build -t TAG [PATH] [-l LOCKFILE]  # build the image with buildah
 ```
@@ -178,6 +179,8 @@ poetry run oshiya build -t TAG [PATH] [-l LOCKFILE]  # build the image with buil
 - The dev environment is the devcontainer in `.devcontainer/` (Debian trixie,
   Python 3.13, buildah from apt). It runs as `vscode` with passwordless sudo.
 - buildah inside a container may need `--storage-driver vfs` and/or
-  `--isolation chroot` (or `BUILDAH_ISOLATION=chroot`). Mark integration tests
+  `--isolation chroot` (or `BUILDAH_ISOLATION=chroot`). `tests/build/test_integration.py`
+  builds a local feature on alpine with real buildah (needs network for the base image;
+  it defaults to chroot isolation and the vfs driver). Mark integration tests
   that call real buildah with `@pytest.mark.buildah`, and skip them with
   `pytest -m "not buildah"`.
