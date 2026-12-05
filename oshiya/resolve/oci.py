@@ -25,6 +25,12 @@ OCI_MANIFEST_MEDIA_TYPE = "application/vnd.oci.image.manifest.v1+json"
 # The errors oras raises for registry and network failures.
 _ORAS_ERRORS = (ValueError, requests.RequestException, oras.auth.AuthenticationException)
 
+# oras reports most auth failures as a plain ValueError, so they are recognized by
+# its wording: "Cannot respond to request for authentication." when no token could
+# be obtained, or "Issue with <url>: Unauthorized|Forbidden" for a final 401/403.
+# If oras changes this wording the hint is just left out; the error still shows.
+_AUTH_FAILURE_WORDS = ("request for authentication", ": unauthorized", ": forbidden")
+
 
 class RegistryError(Exception):
     """A registry request failed; the message names the feature ref."""
@@ -65,6 +71,7 @@ class RegistryClient:
         self._registry_factory = registry_factory
         self._auth_file = auth_file or default_auth_file()
         self._registries: dict[str, Any] = {}
+        self._logged_in: set[str] = set()  # hosts with credentials in the auth file
 
     def fetch_manifest(self, ref: OciFeatureRef) -> dict[str, Any]:
         try:
@@ -72,7 +79,9 @@ class RegistryClient:
                 _target(ref), allowed_media_type=[OCI_MANIFEST_MEDIA_TYPE]
             )
         except _ORAS_ERRORS as error:
-            raise RegistryError(f"feature {ref.raw!r}: cannot fetch manifest: {error}") from error
+            raise RegistryError(
+                f"feature {ref.raw!r}: cannot fetch manifest: {error}{self._hint(ref, error)}"
+            ) from error
         if not isinstance(manifest, dict):
             raise RegistryError(f"feature {ref.raw!r}: manifest is not a JSON object")
         return manifest
@@ -83,7 +92,20 @@ class RegistryClient:
         except _ORAS_ERRORS as error:
             raise RegistryError(
                 f"feature {ref.raw!r}: cannot download blob {digest}: {error}"
+                f"{self._hint(ref, error)}"
             ) from error
+
+    def _hint(self, ref: OciFeatureRef, error: Exception) -> str:
+        """A next step for the user when ``error`` looks like an auth failure, else ""."""
+        if not _is_auth_failure(error):
+            return ""
+        if ref.registry in self._logged_in:
+            return (
+                f" (the saved login for {ref.registry} was rejected: run "
+                f"'oshiya login {ref.registry}' to update it, or "
+                f"'oshiya logout {ref.registry}' to pull anonymously)"
+            )
+        return f" (if this feature is private, run 'oshiya login {ref.registry}')"
 
     def _registry(self, ref: OciFeatureRef) -> Any:
         if ref.registry not in self._registries:
@@ -92,6 +114,8 @@ class RegistryClient:
                 credentials = load_credentials(ref.registry, self._auth_file)
             except AuthFileError as error:
                 raise RegistryError(f"feature {ref.raw!r}: {error}") from error
+            if credentials:
+                self._logged_in.add(ref.registry)
             registry = self._registry_factory(insecure=insecure)
             auth = _StoredCredentialsAuth(credentials)
             # Wire the backend up the way oras.auth.get_auth_backend does.
@@ -101,6 +125,16 @@ class RegistryClient:
             registry.auth = auth
             self._registries[ref.registry] = registry
         return self._registries[ref.registry]
+
+
+def _is_auth_failure(error: Exception) -> bool:
+    if isinstance(error, oras.auth.AuthenticationException):
+        return True
+    if isinstance(error, requests.HTTPError) and error.response is not None:
+        return error.response.status_code in (401, 403)
+    return isinstance(error, ValueError) and any(
+        word in str(error).lower() for word in _AUTH_FAILURE_WORDS
+    )
 
 
 def _target(ref: OciFeatureRef) -> str:

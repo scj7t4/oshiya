@@ -7,6 +7,31 @@ _raw_log_level = os.environ.get("LOG_LEVEL", "").strip() or "INFO"
 LOG_LEVEL: int | str = int(_raw_log_level) if _raw_log_level.isdigit() else _raw_log_level.upper()
 
 
+# Third-party loggers whose records are always logged at DEBUG. oras logs ERRORs
+# that oshiya reports better itself (naming the feature), and some are misleading,
+# e.g. "Please use basic auth" when credentials were sent and rejected.
+DEMOTED_LOGGERS = ("oras",)
+
+
+class DemoteToDebugFilter(logging.Filter):
+    """Handler filter: relabel records from ``loggers`` as DEBUG.
+
+    They are dropped unless the root logger is enabled for DEBUG.
+    """
+
+    def __init__(self, loggers: tuple[str, ...]) -> None:
+        super().__init__()
+        self._loggers = loggers
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if not any(
+            record.name == name or record.name.startswith(f"{name}.") for name in self._loggers
+        ):
+            return True
+        record.levelno, record.levelname = logging.DEBUG, logging.getLevelName(logging.DEBUG)
+        return logging.getLogger().isEnabledFor(logging.DEBUG)
+
+
 def setup_logger():
     # Some libraries manipulate the logger levels, this makes sure they are all reset
     # to a default state:
@@ -34,6 +59,7 @@ def setup_logger():
 
     for handler in handlers:
         handler.setFormatter(formatter)
+        handler.addFilter(DemoteToDebugFilter(DEMOTED_LOGGERS))
         root_logger.addHandler(handler)
 
     root_logger.setLevel(LOG_LEVEL)

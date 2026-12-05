@@ -1,10 +1,14 @@
 import importlib
 import logging
+import re
 from collections.abc import Iterator
 
 import pytest
 
 from oshiya.logging import logging_configuration
+
+# Matches setup_logger's format: "<time> [<name>][<level>] <message>".
+LOG_LINE_RE = re.compile(r"\[(?P<name>[^\]]+)\]\[(?P<level>[^\]]+)\] (?P<message>.*)")
 
 
 @pytest.fixture
@@ -94,3 +98,45 @@ def test_setup_logger_removes_all_existing_handlers() -> None:
     assert [type(h) for h in root.handlers] == [logging.StreamHandler]
     assert lib.handlers == []
     assert lib.propagate is True
+
+
+@pytest.mark.usefixtures("restore_logging")
+@pytest.mark.parametrize(
+    ("root_level", "logger_name", "expected"),
+    [
+        (logging.INFO, "oras.logger", []),
+        (logging.DEBUG, "oras.logger", [("oras.logger", "DEBUG", "token needed")]),
+        (logging.INFO, "oras", []),
+        (logging.INFO, "orasx", [("orasx", "ERROR", "token needed")]),
+        (logging.INFO, "oshiya.cli", [("oshiya.cli", "ERROR", "token needed")]),
+    ],
+)
+def test_setup_logger_demotes_oras_records_to_debug(
+    capsys: pytest.CaptureFixture[str], root_level: int, logger_name: str, expected: list
+) -> None:
+    """
+    Preconditions:
+    - The root logger's state is saved so it can be restored after the test.
+    - setup_logger() has been called, then the root level is set to INFO or DEBUG.
+    Steps:
+    1. Log an ERROR from a logger that is or is not under "oras".
+    Post Conditions:
+    - Records from "oras" and its children are hidden at INFO and shown as DEBUG
+      at DEBUG.
+    - Records from other loggers (including names that merely start with "oras")
+      are shown at their own level.
+    """
+    # Arrange
+    logging_configuration.setup_logger()
+    logging.getLogger().setLevel(root_level)
+    capsys.readouterr()
+
+    # Act
+    logging.getLogger(logger_name).error("token needed")
+
+    # Assert
+    shown = [
+        (m["name"].strip(), m["level"].strip(), m["message"])
+        for m in LOG_LINE_RE.finditer(capsys.readouterr().out)
+    ]
+    assert shown == expected

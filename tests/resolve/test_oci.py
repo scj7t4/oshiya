@@ -1,4 +1,5 @@
 import json
+import re
 from pathlib import Path
 
 import oras.auth
@@ -256,3 +257,106 @@ def test_registry_client_names_feature_when_auth_file_is_malformed(client, auth_
     with pytest.raises(RegistryError, match="cannot read auth file") as excinfo:
         client.fetch_manifest(REF)
     assert repr(REF.raw) in str(excinfo.value)
+
+
+def _http_error(status: int) -> requests.HTTPError:
+    response = requests.Response()
+    response.status_code = status
+    return requests.HTTPError(f"{status} Client Error", response=response)
+
+
+AUTH_FAILURES = [
+    ValueError("Cannot respond to request for authentication."),
+    ValueError("Issue with https://ghcr.io/v2/owner/repo/feat/manifests/1: Unauthorized"),
+    ValueError("Issue with https://ghcr.io/v2/owner/repo/feat/manifests/1: Forbidden"),
+    _http_error(401),
+    _http_error(403),
+    oras.auth.AuthenticationException("denied"),
+]
+
+
+@pytest.mark.parametrize("error", AUTH_FAILURES)
+def test_auth_failure_without_saved_login_suggests_login(
+    registry, client, tmp_path: Path, error: Exception
+) -> None:
+    """
+    Preconditions:
+    - oshiya's auth file has no credentials for ghcr.io.
+    - The fake registry fails every call with an error oras uses for an auth
+      failure (its wording for a missing token or a final 401/403, an HTTP
+      401/403 error, or an AuthenticationException).
+    Steps:
+    1. Fetch the manifest with RegistryClient.fetch_manifest.
+    2. Download a blob with RegistryClient.download_blob.
+    Post Conditions:
+    - Both raise RegistryError suggesting 'oshiya login ghcr.io' for a private feature.
+    """
+    # Arrange
+    registry.error = error
+
+    # Act / Assert
+    for call in (
+        lambda: client.fetch_manifest(REF),
+        lambda: client.download_blob(REF, DIGEST, tmp_path / "blob"),
+    ):
+        with pytest.raises(
+            RegistryError, match=re.escape("if this feature is private, run 'oshiya login ghcr.io'")
+        ):
+            call()
+
+
+@pytest.mark.parametrize("error", AUTH_FAILURES)
+def test_auth_failure_with_saved_login_suggests_login_or_logout(
+    registry, client, auth_file: Path, error: Exception
+) -> None:
+    """
+    Preconditions:
+    - oshiya's auth file holds credentials for ghcr.io.
+    - The fake registry fails every call with an error oras uses for an auth failure.
+    Steps:
+    1. Fetch the manifest with RegistryClient.fetch_manifest.
+    Post Conditions:
+    - RegistryError is raised, saying the saved login for ghcr.io was rejected
+      and naming both 'oshiya login ghcr.io' and 'oshiya logout ghcr.io'.
+    """
+    # Arrange
+    store_credentials("ghcr.io", Credentials("u", "p"), auth_file)
+    registry.error = error
+
+    # Act / Assert
+    with pytest.raises(
+        RegistryError, match=re.escape("saved login for ghcr.io was rejected")
+    ) as excinfo:
+        client.fetch_manifest(REF)
+    assert "'oshiya login ghcr.io'" in str(excinfo.value)
+    assert "'oshiya logout ghcr.io'" in str(excinfo.value)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        ValueError("Issue with https://ghcr.io/v2/owner/repo/feat/manifests/1: Not Found"),
+        requests.ConnectionError("connection refused"),
+        _http_error(500),
+        requests.HTTPError("no response attached"),
+    ],
+)
+def test_other_registry_failures_have_no_login_hint(registry, client, error: Exception) -> None:
+    """
+    Preconditions:
+    - The fake registry fails every call with an error that is not an auth
+      failure (not found, connection refused, server error, or an HTTP error with
+      no response).
+    Steps:
+    1. Fetch the manifest with RegistryClient.fetch_manifest.
+    Post Conditions:
+    - RegistryError is raised with the oras error and no 'oshiya login' hint.
+    """
+    # Arrange
+    registry.error = error
+
+    # Act / Assert
+    with pytest.raises(RegistryError) as excinfo:
+        client.fetch_manifest(REF)
+    assert str(error) in str(excinfo.value)
+    assert "oshiya login" not in str(excinfo.value)
