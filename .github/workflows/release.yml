@@ -28,7 +28,7 @@ jobs:
           fi
       - run: poetry run pytest -m "not buildah"
       - run: poetry build
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: dist
           path: dist/*
