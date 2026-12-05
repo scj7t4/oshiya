@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from oshiya.resolve import FeatureMetadataError, feature_aliases, read_metadata
+from oshiya.resolve import FeatureMetadataError, read_metadata
 
 
 def write(tmp_path: Path, text: str) -> Path:
@@ -98,7 +98,7 @@ def test_read_metadata_rejects_bad_metadata(tmp_path: Path, text: str, message: 
     assert "'./feat'" in str(excinfo.value)
 
 
-def test_feature_aliases_lists_current_id_then_legacy_ids(tmp_path: Path) -> None:
+def test_aliases_list_current_id_then_legacy_ids(tmp_path: Path) -> None:
     """
     Preconditions:
     - Metadata with id "new-name", currentId absent, and legacyIds ["old"].
@@ -106,16 +106,15 @@ def test_feature_aliases_lists_current_id_then_legacy_ids(tmp_path: Path) -> Non
     Steps:
     1. Read each and ask for its aliases.
     Post Conditions:
-    - currentId (else id) comes first, then the legacy ids; no warning is needed
-      for either key.
+    - currentId (else id) comes first, then the legacy ids.
     """
     # Arrange
     plain = write(tmp_path / "plain", '{"id": "new-name", "legacyIds": ["old"]}')
     renamed = write(tmp_path / "renamed", '{"id": "x", "currentId": "cur", "legacyIds": ["old"]}')
 
     # Act
-    plain_aliases = feature_aliases(read_metadata(plain, "plain"))
-    renamed_aliases = feature_aliases(read_metadata(renamed, "renamed"))
+    plain_aliases = read_metadata(plain, "plain").aliases
+    renamed_aliases = read_metadata(renamed, "renamed").aliases
 
     # Assert
     assert plain_aliases == ["new-name", "old"]
@@ -182,3 +181,45 @@ def test_read_metadata_parses_deprecated(
     # Assert
     assert metadata.deprecated is expected
     assert caplog.text == ""
+
+
+def test_read_metadata_rejects_undecodable_file(tmp_path: Path) -> None:
+    """
+    Preconditions:
+    - A devcontainer-feature.json whose bytes are not valid UTF-8.
+    Steps:
+    1. Read the metadata.
+    Post Conditions:
+    - FeatureMetadataError (not UnicodeDecodeError) is raised and names the feature.
+    """
+    # Arrange
+    (tmp_path / "devcontainer-feature.json").write_bytes(b'{"id": "\xff\xfe"}')
+
+    # Act / Assert
+    with pytest.raises(FeatureMetadataError, match="cannot read") as excinfo:
+        read_metadata(tmp_path, "./feat")
+    assert "'./feat'" in str(excinfo.value)
+
+
+def test_read_metadata_ignores_python_field_names(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """
+    Preconditions:
+    - Metadata that spells a key the way the Python model does ("container_env")
+      instead of the spec's "containerEnv".
+    Steps:
+    1. Read the metadata.
+    Post Conditions:
+    - The key is not used, and a warning says it is unsupported.
+    """
+    # Arrange
+    feature_dir = write(tmp_path, '{"container_env": {"A": "b"}}')
+
+    # Act
+    with caplog.at_level(logging.WARNING):
+        metadata = read_metadata(feature_dir, "./feat")
+
+    # Assert
+    assert metadata.container_env == {}
+    assert "'container_env'" in caplog.text

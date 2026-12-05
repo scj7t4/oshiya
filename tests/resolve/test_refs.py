@@ -2,7 +2,13 @@ from pathlib import Path
 
 import pytest
 
-from oshiya.resolve import FeatureRefError, LocalFeatureRef, OciFeatureRef, parse_feature_ref
+from oshiya.resolve import (
+    FeatureRefError,
+    LocalFeatureRef,
+    OciFeatureRef,
+    normalize_resource,
+    parse_feature_ref,
+)
 
 DIGEST = "sha256:" + "a" * 64
 
@@ -113,3 +119,24 @@ def test_parse_feature_ref_rejects_unsupported_or_malformed_key(raw: str, messag
     with pytest.raises(FeatureRefError, match=message) as excinfo:
         parse_feature_ref(raw, Path("/config"))
     assert repr(raw) in str(excinfo.value)
+
+
+def test_normalize_resource_strips_tag_and_lowercases() -> None:
+    """
+    Preconditions:
+    - An OCI key with a tag and upper-case letters, and a local key.
+    Steps:
+    1. Normalize both.
+    Post Conditions:
+    - The OCI one has no tag; the local one is an absolute path.
+    """
+    # Arrange
+    config_dir = Path("/config")
+
+    # Act
+    oci = normalize_resource("GHCR.io/O/Feat:2", config_dir)
+    local = normalize_resource("./feat", config_dir)
+
+    # Assert
+    assert oci == "ghcr.io/o/feat"
+    assert local == "/config/feat"

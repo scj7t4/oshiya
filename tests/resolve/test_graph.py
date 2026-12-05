@@ -164,9 +164,7 @@ def test_resolve_follows_local_feature_depends_on(
     assert ids(resolved) == ["lib", "mine"]
 
 
-def test_resolve_reports_depends_on_cycle(
-    registry, client, make_tar: MakeTar, tmp_path: Path
-) -> None:
+def test_resolve_reports_depends_on_cycle(client, tmp_path: Path) -> None:
     """
     Preconditions:
     - Two local features that depend on each other.
@@ -315,3 +313,53 @@ def test_resolve_warns_about_installed_deprecated_feature_only(
     warnings = [r.getMessage() for r in caplog.records if "deprecated" in r.getMessage()]
     assert len(warnings) == 1
     assert old in warnings[0]
+
+
+def test_resolve_installs_one_artifact_once_under_two_spellings(
+    registry, client, make_tar: MakeTar, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """
+    Preconditions:
+    - A deprecated feature "dup", listed by the user in lower case and depended on by
+      "app" with upper-case letters (the same artifact, spelled differently).
+    Steps:
+    1. Resolve the install order.
+    Post Conditions:
+    - "dup" is returned once, before "app", and the deprecation warning is logged once.
+    """
+    # Arrange
+    dup = serve(registry, make_tar, "dup", deprecated=True)
+    spelled = dup.replace("ghcr.io/o/r", "GHCR.io/O/R")
+    app = serve(registry, make_tar, "app", dependsOn={spelled: {}})
+    config = DevContainerConfig(image="debian", features={dup: {}, app: {}})
+
+    # Act
+    with caplog.at_level(logging.WARNING):
+        resolved = resolve_install_order(config, tmp_path, tmp_path / "work", client)
+
+    # Assert
+    assert ids(resolved) == ["dup", "app"]
+    assert len([r for r in caplog.records if "deprecated" in r.getMessage()]) == 1
+
+
+def test_resolve_exposes_given_options_on_each_feature(
+    registry, client, make_tar: MakeTar, tmp_path: Path
+) -> None:
+    """
+    Preconditions:
+    - The user lists "a" with option x=1.
+    Steps:
+    1. Resolve the install order.
+    Post Conditions:
+    - The resolved feature reports those options, the same ones its graph node holds.
+    """
+    # Arrange
+    a = serve(registry, make_tar, "a")
+    config = DevContainerConfig(image="debian", features={a: {"x": "1"}})
+
+    # Act
+    (feature,) = resolve_install_order(config, tmp_path, tmp_path / "work", client)
+
+    # Assert
+    assert feature.options == {"x": "1"}
+    assert feature.node.options == {"x": "1"}

@@ -6,7 +6,6 @@ from oshiya.resolve.label import LABEL_NAME, MetadataLabelError, build_label, fe
 from oshiya.resolve.metadata import (
     FeatureMetadata,
     FeatureMetadataError,
-    feature_aliases,
     read_metadata,
 )
 from oshiya.resolve.oci import RegistryClient, RegistryError
@@ -14,13 +13,13 @@ from oshiya.resolve.order import (
     FeatureOrderError,
     OrderNode,
     compute_install_order,
-    normalize_resource,
 )
 from oshiya.resolve.refs import (
     FeatureRef,
     FeatureRefError,
     LocalFeatureRef,
     OciFeatureRef,
+    normalize_resource,
     parse_feature_ref,
 )
 
@@ -43,7 +42,6 @@ __all__ = [
     "build_label",
     "collect_features",
     "compute_install_order",
-    "feature_aliases",
     "feature_entry",
     "fetch_feature",
     "normalize_resource",

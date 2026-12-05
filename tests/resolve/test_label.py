@@ -19,7 +19,6 @@ def feature(raw: str, **label_properties) -> ResolvedFeature:
     return ResolvedFeature(
         fetched=FetchedFeature(ref=ref, path=Path("/x")),
         metadata=FeatureMetadata(label_properties=label_properties),
-        options={},
         node=OrderNode(resource=ref.resource, version="1"),
     )
 

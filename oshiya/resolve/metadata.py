@@ -41,7 +41,6 @@ LABEL_KEYS = (
 _USED_KEYS = frozenset(
     {
         "id",
-        "version",
         "options",
         "containerEnv",
         "dependsOn",
@@ -52,7 +51,7 @@ _USED_KEYS = frozenset(
     }
 )
 _INFORMATIONAL_KEYS = frozenset(
-    {"name", "description", "documentationURL", "licenseURL", "keywords", "$schema"}
+    {"name", "version", "description", "documentationURL", "licenseURL", "keywords", "$schema"}
 )
 
 logger = logging.getLogger(__name__)
@@ -74,10 +73,9 @@ class FeatureOption(BaseModel):
 class FeatureMetadata(BaseModel):
     """The parts of ``devcontainer-feature.json`` that oshiya uses."""
 
-    model_config = ConfigDict(extra="ignore", frozen=True, populate_by_name=True)
+    model_config = ConfigDict(extra="ignore", frozen=True)
 
     id: str | None = None
-    version: str | None = None
     options: dict[str, FeatureOption] = Field(default_factory=dict)
     container_env: dict[str, str] = Field(default_factory=dict, alias="containerEnv")
     depends_on: dict[str, FeatureOptions] = Field(default_factory=dict, alias="dependsOn")
@@ -88,11 +86,11 @@ class FeatureMetadata(BaseModel):
     # Raw values of the LABEL_KEYS present in the file, for the metadata label.
     label_properties: dict[str, Any] = Field(default_factory=dict)
 
-
-def feature_aliases(metadata: FeatureMetadata) -> list[str]:
-    """The ids the feature answers to: ``currentId`` (else ``id``), then ``legacyIds``."""
-    current = metadata.current_id or metadata.id
-    return [*([current] if current else []), *metadata.legacy_ids]
+    @property
+    def aliases(self) -> list[str]:
+        """The ids the feature answers to: ``currentId`` (else ``id``), then ``legacyIds``."""
+        current = self.current_id or self.id
+        return [*([current] if current else []), *self.legacy_ids]
 
 
 def read_metadata(feature_dir: Path, name: str) -> FeatureMetadata:
@@ -103,7 +101,7 @@ def read_metadata(feature_dir: Path, name: str) -> FeatureMetadata:
     path = feature_dir / METADATA_FILE
     try:
         raw = loads_jsonc(path.read_text(encoding="utf-8-sig"))
-    except (OSError, json.JSONDecodeError) as error:
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
         raise FeatureMetadataError(
             f"feature {name!r}: cannot read {METADATA_FILE}: {error}"
         ) from error
@@ -118,10 +116,8 @@ def read_metadata(feature_dir: Path, name: str) -> FeatureMetadata:
             key,
             METADATA_FILE,
         )
+    label_properties = {k: raw[k] for k in LABEL_KEYS if k in raw}
     try:
-        metadata = FeatureMetadata.model_validate(raw)
+        return FeatureMetadata.model_validate({**raw, "label_properties": label_properties})
     except ValidationError as error:
         raise FeatureMetadataError(f"feature {name!r}: invalid {METADATA_FILE}: {error}") from error
-    return metadata.model_copy(
-        update={"label_properties": {k: raw[k] for k in LABEL_KEYS if k in raw}}
-    )

@@ -86,6 +86,15 @@ def parse_feature_ref(raw: str, config_dir: Path) -> FeatureRef:
     return _parse_oci_ref(raw)
 
 
+def normalize_resource(raw: str, config_dir: Path) -> str:
+    """Turn a features key, installsAfter entry or override entry into its resource.
+
+    The resource is the reference without tag or digest (OCI), or the absolute path
+    (local); it is what installsAfter and overrideFeatureInstallOrder match on.
+    """
+    return parse_feature_ref(raw, config_dir).resource
+
+
 def _parse_oci_ref(raw: str) -> OciFeatureRef:
     text = raw.lower()
 

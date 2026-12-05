@@ -2,14 +2,15 @@
 
 Starting from the features in devcontainer.json, each feature is fetched and its
 metadata read. Every ``dependsOn`` entry is fetched too, recursively, with the options
-the dependent gave it. ``installsAfter`` entries are never fetched: they only matter
-when the target is already in the graph. The result goes to ``compute_install_order``.
+the dependent gave it. ``installsAfter`` entries are not added to the graph, but an
+OCI target is fetched to read its ids, so renamed targets still match; the entry only
+has an effect when a matching feature is in the graph. The result goes to
+``compute_install_order``.
 
 ``dependsOn`` and ``installsAfter`` keys are read like ``features`` keys, so local
 paths are relative to the folder holding devcontainer.json.
 """
 
-import dataclasses
 import logging
 from dataclasses import dataclass
 from pathlib import Path
@@ -17,34 +18,39 @@ from pathlib import Path
 from oshiya.parse import DevContainerConfig
 from oshiya.parse.models import FeatureOptions
 from oshiya.resolve.fetch import FeatureFetchError, FetchedFeature, fetch_feature
-from oshiya.resolve.metadata import (
-    FeatureMetadata,
-    FeatureMetadataError,
-    feature_aliases,
-    read_metadata,
-)
+from oshiya.resolve.metadata import FeatureMetadata, FeatureMetadataError, read_metadata
 from oshiya.resolve.oci import RegistryClient, RegistryError
 from oshiya.resolve.order import (
     NodeId,
+    OptionsKey,
     OrderNode,
     SoftDep,
     compute_install_order,
-    normalize_resource,
     options_key,
 )
-from oshiya.resolve.refs import FeatureRef, FeatureRefError, OciFeatureRef, parse_feature_ref
+from oshiya.resolve.refs import (
+    FeatureRef,
+    FeatureRefError,
+    OciFeatureRef,
+    normalize_resource,
+    parse_feature_ref,
+)
 
 logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
 class ResolvedFeature:
-    """A fetched feature with its metadata, the options it was given, and its graph node."""
+    """A fetched feature with its metadata and its graph node."""
 
     fetched: FetchedFeature
     metadata: FeatureMetadata
-    options: FeatureOptions  # as given by the user or the dependent, before defaults
     node: OrderNode
+
+    @property
+    def options(self) -> FeatureOptions:
+        """The options as given by the user or the dependent, before defaults."""
+        return self.node.options
 
 
 def resolve_install_order(
@@ -61,51 +67,62 @@ def resolve_install_order(
     walker = _Walker(config_dir, work_dir, client or RegistryClient())
     for raw, options in config.features.items():
         walker.add(raw, options)
+    features = walker.features
 
     override = [
         normalize_resource(raw, config_dir) for raw in config.override_feature_install_order or []
     ]
-    ordered = compute_install_order([f.node for f in walker.features.values()], override)
-    return [walker.features[node.node_id] for node in ordered]
+    ordered = compute_install_order([f.node for f in features.values()], override)
+    return [features[node.node_id] for node in ordered]
 
 
 class _Walker:
+    """Walks ``dependsOn`` edges depth-first, collecting each distinct feature once."""
+
     def __init__(self, config_dir: Path, work_dir: Path, client: RegistryClient) -> None:
         self._config_dir = config_dir
         self._work_dir = work_dir
         self._client = client
         self._fetched: dict[FeatureRef, FetchedFeature] = {}
-        self._ids: dict[tuple[str, tuple], NodeId] = {}  # (key, options) -> node id
-        self.features: dict[NodeId, ResolvedFeature] = {}
+        # (key as written, options) -> node id, so a repeated key is not fetched again.
+        self._ids: dict[tuple[str, OptionsKey], NodeId] = {}
+        self._started: set[NodeId] = set()  # nodes added or being added (cycle guard)
+        self._features: dict[NodeId, ResolvedFeature] = {}
+
+    @property
+    def features(self) -> dict[NodeId, ResolvedFeature]:
+        """Every feature added so far, with its dependencies, keyed by node id."""
+        return self._features
 
     def add(self, raw: str, options: FeatureOptions) -> NodeId:
+        """Fetch ``raw`` and its dependencies; return its node id."""
         memo_key = (raw, options_key(options))
-        if memo_key in self._ids:  # already added, or being added (a dependency cycle)
+        if memo_key in self._ids:
             return self._ids[memo_key]
 
         ref = parse_feature_ref(raw, self._config_dir)
         fetched = self._fetch(ref)
         metadata = read_metadata(fetched.path, raw)
-        provisional = OrderNode(
-            resource=ref.resource,
-            version=ref.reference if isinstance(ref, OciFeatureRef) else "local",
-            options=options,
-            digest=fetched.digest,
-        )
-        node_id = provisional.node_id
+        version = ref.reference if isinstance(ref, OciFeatureRef) else "local"
+        node_id = NodeId.of(ref.resource, version, fetched.digest, options)
         self._ids[memo_key] = node_id
-        if node_id in self.features:  # the same artifact and options under another spelling
+        if node_id in self._started:  # a cycle, or the same artifact under another spelling
             return node_id
+        self._started.add(node_id)
 
-        # Registered before recursing so a cycle finds this node instead of looping.
         depends_on = tuple(
             self.add(dep_raw, dep_options) for dep_raw, dep_options in metadata.depends_on.items()
         )
         installs_after = tuple(self._soft_dep(entry, raw) for entry in metadata.installs_after)
-        node = dataclasses.replace(
-            provisional, depends_on=depends_on, installs_after=installs_after
+        node = OrderNode(
+            resource=ref.resource,
+            version=version,
+            options=options,
+            digest=fetched.digest,
+            depends_on=depends_on,
+            installs_after=installs_after,
         )
-        self.features[node_id] = ResolvedFeature(fetched, metadata, options, node)
+        self._features[node_id] = ResolvedFeature(fetched, metadata, node)
         if metadata.deprecated:
             logger.warning(
                 "feature %r is deprecated and will no longer receive updates or support", raw
@@ -139,5 +156,5 @@ class _Walker:
                 f"feature {owner!r}: installsAfter {entry!r} could not be fetched: {error}"
             ) from error
         prefix = ref.resource.rsplit("/", 1)[0]
-        aliases = feature_aliases(read_metadata(fetched.path, entry))
+        aliases = read_metadata(fetched.path, entry).aliases
         return frozenset({ref.resource, *(f"{prefix}/{alias.lower()}" for alias in aliases)})

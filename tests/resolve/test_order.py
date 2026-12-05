@@ -1,14 +1,8 @@
 import logging
-from pathlib import Path
 
 import pytest
 
-from oshiya.resolve.order import (
-    FeatureOrderError,
-    OrderNode,
-    compute_install_order,
-    normalize_resource,
-)
+from oshiya.resolve.order import FeatureOrderError, OrderNode, compute_install_order
 
 
 def node(name: str, version: str = "1", **kwargs) -> OrderNode:
@@ -230,9 +224,9 @@ def test_cycle_raises_naming_the_features() -> None:
     - FeatureOrderError is raised and names both features.
     """
     # Arrange
-    a, b = node("a"), node("b")
-    a = node("a", depends_on=(b.node_id,))
-    b = node("b", depends_on=(a.node_id,))
+    a_id, b_id = node("a").node_id, node("b").node_id  # ids ignore edges
+    a = node("a", depends_on=(b_id,))
+    b = node("b", depends_on=(a_id,))
 
     # Act / Assert
     with pytest.raises(FeatureOrderError, match=r"o/a:1.*o/b:1"):
@@ -274,22 +268,138 @@ def test_missing_hard_dependency_raises() -> None:
         compute_install_order([a])
 
 
-def test_normalize_resource_strips_tag_and_lowercases() -> None:
+@pytest.mark.parametrize("target", [{"ghcr.io/o/a"}, {"ghcr.io/o/a", "ghcr.io/o/old"}])
+def test_installs_after_only_itself_raises(target: set[str]) -> None:
     """
     Preconditions:
-    - An OCI key with a tag and upper-case letters, and a local key.
+    - "a" has an installsAfter entry that only "a" itself can satisfy: its own
+      resource alone, or its own resource plus an old name that is not installed.
     Steps:
-    1. Normalize both.
+    1. Compute the install order.
     Post Conditions:
-    - The OCI one has no tag; the local one is an absolute path.
+    - FeatureOrderError says the feature lists itself in installsAfter.
     """
     # Arrange
-    config_dir = Path("/config")
+    a = node("a", installs_after=(frozenset(target),))
+
+    # Act / Assert
+    with pytest.raises(FeatureOrderError, match=r"o/a:1.*lists itself in installsAfter"):
+        compute_install_order([a, node("b")])
+
+
+def test_installs_after_set_naming_itself_and_another_feature_is_satisfied_by_the_other() -> None:
+    """
+    Preconditions:
+    - "b" has an installsAfter entry holding its own resource and "c"'s; "c" is installed.
+    Steps:
+    1. Compute the install order.
+    Post Conditions:
+    - No error: "b" is installed after "c", though "b" sorts first.
+    """
+    # Arrange
+    b = node("b", installs_after=(frozenset({"ghcr.io/o/b", "ghcr.io/o/c"}),))
+    c = node("c")
 
     # Act
-    oci = normalize_resource("GHCR.io/O/Feat:2", config_dir)
-    local = normalize_resource("./feat", config_dir)
+    order = compute_install_order([b, c])
 
     # Assert
-    assert oci == "ghcr.io/o/feat"
-    assert local == "/config/feat"
+    assert names(order) == ["c", "b"]
+
+
+def test_installs_after_own_resource_is_satisfied_by_another_install_of_it() -> None:
+    """
+    Preconditions:
+    - "a" is listed twice with different options; the tuned one installs after "a".
+    Steps:
+    1. Compute the install order.
+    Post Conditions:
+    - No error: the tuned install waits for the plain one, which is a different install.
+    """
+    # Arrange
+    plain = node("a")
+    tuned = node("a", options={"x": "1"}, installs_after=(frozenset({"ghcr.io/o/a"}),))
+
+    # Act
+    order = compute_install_order([tuned, plain])
+
+    # Assert
+    assert order == [plain, tuned]
+
+
+def test_installs_after_target_installed_twice_waits_for_both() -> None:
+    """
+    Preconditions:
+    - "a" is listed twice with different options; "b" installs after "a".
+    Steps:
+    1. Compute the install order.
+    Post Conditions:
+    - "b" is installed after both "a" nodes and nothing is reported as circular.
+    """
+    # Arrange
+    plain, tuned = node("a"), node("a", options={"x": "1"})
+    b = node("b", installs_after=(frozenset({plain.resource}),))
+
+    # Act
+    order = compute_install_order([b, tuned, plain])
+
+    # Assert
+    assert order == [plain, tuned, b]
+
+
+def test_depends_on_itself_raises() -> None:
+    """
+    Preconditions:
+    - "a" lists its own node id in dependsOn.
+    Steps:
+    1. Compute the install order.
+    Post Conditions:
+    - FeatureOrderError says the feature depends on itself, not just "circular".
+    """
+    # Arrange
+    a = node("a")
+    a = node("a", depends_on=(a.node_id,))
+
+    # Act / Assert
+    with pytest.raises(FeatureOrderError, match=r"o/a:1.*depends on itself"):
+        compute_install_order([a])
+
+
+def test_repeated_override_entry_keeps_its_first_priority() -> None:
+    """
+    Preconditions:
+    - Features a, b, c; the override lists c, b, then c again.
+    Steps:
+    1. Compute the install order with the override.
+    Post Conditions:
+    - c is still ahead of b: the repeat does not change the first entry's priority.
+    """
+    # Arrange
+    nodes = [node("a"), node("b"), node("c")]
+    override = [nodes[2].resource, nodes[1].resource, nodes[2].resource]
+
+    # Act
+    order = compute_install_order(nodes, override)
+
+    # Assert
+    assert names(order) == ["c", "b", "a"]
+
+
+def test_same_artifact_with_different_digests_is_not_a_duplicate() -> None:
+    """
+    Preconditions:
+    - Two nodes with the same resource, tag and options but different digests.
+    Steps:
+    1. Compute the install order.
+    Post Conditions:
+    - Both are kept, ordered by digest.
+    """
+    # Arrange
+    first = node("a", digest="sha256:" + "1" * 64)
+    second = node("a", digest="sha256:" + "2" * 64)
+
+    # Act
+    order = compute_install_order([second, first])
+
+    # Assert
+    assert order == [first, second]
