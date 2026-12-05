@@ -44,6 +44,11 @@ class OciFeatureRef:
     def id(self) -> str:
         return self.repository.rsplit("/", 1)[-1]
 
+    @property
+    def resource(self) -> str:
+        """The reference without tag or digest; how installsAfter and overrides match."""
+        return f"{self.registry}/{self.repository}"
+
 
 @dataclass(frozen=True)
 class LocalFeatureRef:
@@ -55,6 +60,10 @@ class LocalFeatureRef:
     @property
     def id(self) -> str:
         return self.path.name
+
+    @property
+    def resource(self) -> str:
+        return str(self.path)
 
 
 type FeatureRef = OciFeatureRef | LocalFeatureRef
