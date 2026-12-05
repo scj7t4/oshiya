@@ -41,9 +41,16 @@ devcontainer CLI would produce.
   next to the config) through `resolve/lockfile.py` and pulls locked features by their
   digest, logs each pin, shows each feature's version and its source (lockfile or registry) in the
   `Resolved features` block of its output, and warns about features missing from the lockfile and entries nothing uses. The
-  build stage does not use it yet. `integrity` is not verified against the bytes
+  `build` uses it the same way. `integrity` is not verified against the bytes
+- `oshiya build -t TAG [PATH]`: resolves exactly as `inspect` does (lockfile included),
+  then `oshiya/build/` drives buildah: `from`, then per feature in install order a
+  `config --env` (its `containerEnv`, `${VAR}` expanded), a `copy` and one `run` of
+  `install.sh` (options and `_REMOTE_USER` etc. as env vars, folder removed afterwards),
+  then `config --label devcontainer.metadata=...` (appended to the base image's) and `commit`.
+  Env vars come from `resolve/options.py`. Unit tests use a fake subprocess runner
 - `remoteUser` / `containerUser`, as far as they affect feature install
-  (`_REMOTE_USER`, `_CONTAINER_USER` and related env vars)
+  (`_REMOTE_USER`, `_CONTAINER_USER` and related env vars). Not in the config model yet:
+  both are root for now
 
 ### Out of scope (for now)
 - `dockerComposeFile`, `build.dockerfile` (image-only to start)
@@ -102,6 +109,7 @@ poetry run oshiya login ghcr.io -u USER   # save registry credentials (prompts)
 poetry run oshiya logout ghcr.io          # forget them
 poetry run oshiya lock [PATH]            # write oshiya-lock.json next to the config
 poetry run oshiya inspect [PATH] [-l LOCKFILE]  # feature tree and install order (default .devcontainer/oshiya.json)
+poetry run oshiya build -t TAG [PATH] [-l LOCKFILE]  # build the image with buildah
 ```
 
 ## Conventions
@@ -115,8 +123,9 @@ poetry run oshiya inspect [PATH] [-l LOCKFILE]  # feature tree and install order
      key, `resolve/oci.py` pulls, `resolve/fetch.py` verifies and extracts),
      then read metadata (`resolve/metadata.py`), follow `dependsOn` recursively
      (`resolve/graph.py`) and compute the install order (`resolve/order.py`, a pure
-     function that mirrors the devcontainer CLI); options and env vars are still to do
-  3. **build**: drive buildah (`from`, `copy`, `run`, `config`, `commit`)
+     function that mirrors the devcontainer CLI); option env vars are in `resolve/options.py`
+  3. **build**: `oshiya/build/` drives buildah (`from`, `copy`, `run`, `config`, `commit`)
+     through `build/buildah.py`, the only module that starts buildah
 - parse and resolve must not need buildah or the network in unit tests. Put
   fixtures under `tests/`.
 - **Every test follows Arrange / Act / Assert (required).**

@@ -1,0 +1,84 @@
+"""A thin wrapper over the ``buildah`` CLI, so the rest of the build can be tested with a fake.
+
+Every call is one ``buildah`` process, started with an argument list (never a shell).
+Isolation and storage driver come from buildah's own environment variables
+(``BUILDAH_ISOLATION``, ``STORAGE_DRIVER``).
+"""
+
+import json
+import logging
+import subprocess
+from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
+type Runner = Callable[..., subprocess.CompletedProcess[str]]
+
+
+class BuildError(Exception):
+    """The image cannot be built; the message names the feature or command."""
+
+
+class BuildahError(BuildError):
+    """A buildah command failed or buildah is not installed."""
+
+
+class Buildah:
+    def __init__(self, executable: str = "buildah", runner: Runner = subprocess.run) -> None:
+        self._executable = executable
+        self._runner = runner
+
+    def _call(self, *args: str, capture: bool = False) -> str:
+        command = [self._executable, *args]
+        logger.debug("Running %s", command)
+        try:
+            # Output of long-running commands (``run``) goes straight to the terminal.
+            result = self._runner(command, check=True, text=True, capture_output=capture)
+        except FileNotFoundError as error:
+            raise BuildahError(f"{self._executable} not found; is buildah installed?") from error
+        except subprocess.CalledProcessError as error:
+            detail = f": {error.stderr.strip()}" if error.stderr else ""
+            raise BuildahError(
+                f"buildah {args[0]} failed with exit code {error.returncode}{detail}"
+            ) from error
+        return result.stdout if capture else ""
+
+    def from_image(self, image: str, authfile: Path | None = None) -> str:
+        """Create a working container from ``image``; return its name."""
+        auth = ["--authfile", str(authfile)] if authfile else []
+        return self._call("from", *auth, image, capture=True).strip()
+
+    def copy(self, container: str, source: Path, destination: str) -> None:
+        self._call("copy", container, str(source), destination, capture=True)
+
+    def run(self, container: str, command: Sequence[str], env: Mapping[str, str]) -> None:
+        """Run ``command`` in the container with ``env`` added to its environment."""
+        flags = [arg for key, value in env.items() for arg in ("--env", f"{key}={value}")]
+        self._call("run", *flags, container, "--", *command)
+
+    def set_env(self, container: str, env: Mapping[str, str]) -> None:
+        if env:
+            self.config(container, [arg for k, v in env.items() for arg in ("--env", f"{k}={v}")])
+
+    def set_label(self, container: str, name: str, value: str) -> None:
+        self.config(container, ["--label", f"{name}={value}"])
+
+    def config(self, container: str, flags: Sequence[str]) -> None:
+        self._call("config", *flags, container)
+
+    def image_config(self, container: str) -> dict[str, Any]:
+        """The OCI image config (``Env``, ``Labels`` ...) the container started from."""
+        text = self._call("inspect", "--type", "container", container, capture=True)
+        try:
+            config = json.loads(text)["OCIv1"]["config"]
+        except (json.JSONDecodeError, KeyError, TypeError) as error:
+            raise BuildahError(f"cannot read the image config of {container}: {error}") from error
+        return config if isinstance(config, dict) else {}
+
+    def commit(self, container: str, tag: str) -> None:
+        self._call("commit", container, tag, capture=True)
+
+    def remove(self, container: str) -> None:
+        self._call("rm", container, capture=True)

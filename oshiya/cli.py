@@ -19,8 +19,9 @@ from oshiya.auth import (
     store_credentials,
     verify_credentials,
 )
+from oshiya.build import Buildah, BuildError, build_image
 from oshiya.lock import build_lockfile, write_lockfile
-from oshiya.parse import parse_devcontainer
+from oshiya.parse import DevContainerConfig, parse_devcontainer
 from oshiya.report import format_report
 from oshiya.resolve import (
     FeatureFetchError,
@@ -104,6 +105,34 @@ def build_parser() -> argparse.ArgumentParser:
     inspect.add_argument("--authfile", type=Path, help=authfile_help)
     inspect.set_defaults(handler=_inspect)
 
+    build = commands.add_parser(
+        "build",
+        help="build an image with the features installed",
+        description=(
+            "Resolve the features as 'inspect' does (at the versions in the lockfile when "
+            "there is one), then use buildah to start from the base image, run each "
+            "feature's install.sh in its own step, and commit the result. The "
+            "devcontainer.metadata label is added to the image. buildah's isolation and "
+            "storage driver come from BUILDAH_ISOLATION and STORAGE_DRIVER."
+        ),
+    )
+    build.add_argument(
+        "config",
+        nargs="?",
+        type=Path,
+        help=f"path to the config file (default: {DEFAULT_CONFIG_PATH})",
+    )
+    build.add_argument("-t", "--tag", required=True, help="name for the image, e.g. myimage:1")
+    build.add_argument(
+        "-l",
+        "--lockfile",
+        type=Path,
+        help="lockfile to resolve versions from (default: oshiya-lock.json next to the config, "
+        "if there is one)",
+    )
+    build.add_argument("--authfile", type=Path, help=authfile_help)
+    build.set_defaults(handler=_build)
+
     lock = commands.add_parser(
         "lock",
         help="write a lockfile recording what each feature resolved to",
@@ -133,6 +162,7 @@ def run(
     prompt_password: Prompt = getpass.getpass,
     stdout: TextIO | None = None,
     registry_client: RegistryClient | None = None,
+    buildah: Buildah | None = None,
 ) -> int:
     """Parse ``argv`` and run the command; return the exit code.
 
@@ -149,6 +179,7 @@ def run(
     args.prompt_password = prompt_password
     args.stdout = stdout or sys.stdout
     args.registry_client = registry_client
+    args.buildah = buildah or Buildah()
     try:
         return args.handler(args)
     except (
@@ -161,6 +192,7 @@ def run(
         FeatureOrderError,
         LockfileError,
         RegistryError,
+        BuildError,
     ) as error:
         logger.error("%s", error)
         return 1
@@ -201,9 +233,11 @@ def _logout(args: argparse.Namespace) -> int:
 
 
 def _resolve_config(
-    args: argparse.Namespace, prefix: str, *, use_lockfile: bool = False
-) -> tuple[Path, Resolution, RegistryClient]:
-    """Parse the config named in ``args`` and resolve its features.
+    args: argparse.Namespace, work_dir: Path, *, use_lockfile: bool = False
+) -> tuple[Path, DevContainerConfig, Resolution, RegistryClient]:
+    """Parse the config named in ``args`` and resolve its features into ``work_dir``.
+
+    Fetched features stay in ``work_dir``, so the caller decides how long they live.
 
     With ``use_lockfile``, versions come from ``--lockfile``, else from the lockfile next
     to the config when it exists.
@@ -215,11 +249,8 @@ def _resolve_config(
     config = parse_devcontainer(config_path)
     client = args.registry_client or RegistryClient(auth_file=args.authfile)
     lockfile = _find_lockfile(args, config_path) if use_lockfile else None
-    with tempfile.TemporaryDirectory(prefix=prefix) as work_dir:
-        resolution = resolve_features(
-            config, config_path.resolve().parent, Path(work_dir), client, lockfile
-        )
-    return config_path, resolution, client
+    resolution = resolve_features(config, config_path.resolve().parent, work_dir, client, lockfile)
+    return config_path, config, resolution, client
 
 
 def _find_lockfile(args: argparse.Namespace, config_path: Path) -> Lockfile | None:
@@ -238,13 +269,23 @@ def _find_lockfile(args: argparse.Namespace, config_path: Path) -> Lockfile | No
 
 
 def _inspect(args: argparse.Namespace) -> int:
-    _, resolution, _ = _resolve_config(args, "oshiya-inspect-", use_lockfile=True)
+    with tempfile.TemporaryDirectory(prefix="oshiya-inspect-") as work_dir:
+        _, _, resolution, _ = _resolve_config(args, Path(work_dir), use_lockfile=True)
     args.stdout.write(format_report(resolution))
     return 0
 
 
+def _build(args: argparse.Namespace) -> int:
+    # The extracted features are copied into the container, so they must outlive resolution.
+    with tempfile.TemporaryDirectory(prefix="oshiya-build-") as work_dir:
+        _, config, resolution, _ = _resolve_config(args, Path(work_dir), use_lockfile=True)
+        build_image(config, resolution, args.buildah, args.tag, args.authfile)
+    return 0
+
+
 def _lock(args: argparse.Namespace) -> int:
-    config_path, resolution, client = _resolve_config(args, "oshiya-lock-")
+    with tempfile.TemporaryDirectory(prefix="oshiya-lock-") as work_dir:
+        config_path, _, resolution, client = _resolve_config(args, Path(work_dir))
     path = lockfile_path(config_path)
     lockfile = build_lockfile(resolution, client)
     write_lockfile(path, lockfile)

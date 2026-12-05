@@ -7,6 +7,8 @@ import pytest
 
 from oshiya import cli
 from oshiya.auth import Credentials, LoginError, load_credentials, store_credentials
+from oshiya.build import Buildah
+from tests.build.conftest import FakeBuildah
 
 
 def _no_prompt(text: str) -> str:
@@ -453,3 +455,61 @@ def test_inspect_reports_an_ordering_failure(
     assert code == 1
     assert out.getvalue() == ""
     assert "circular dependency" in caplog.text
+
+
+def test_build_installs_features_and_commits_the_tag(tmp_path: Path) -> None:
+    """
+    Preconditions:
+    - A config lists the local feature "./app", which has an install.sh.
+    - A fake buildah runner stands in for the real one.
+    Steps:
+    1. Run "build <config> -t out:1 --authfile <file>".
+    Post Conditions:
+    - The exit code is 0.
+    - Buildah created the container with the auth file, installed the feature, and
+      committed it as out:1.
+    """
+    # Arrange
+    config = _write_features(tmp_path, {"app": {}})
+    (config.parent / "app" / "install.sh").write_text("#!/bin/sh\n")
+    fake = FakeBuildah()
+    auth_file = tmp_path / "auth.json"
+
+    # Act
+    code = cli.run(
+        ["build", str(config), "-t", "out:1", "--authfile", str(auth_file)],
+        buildah=Buildah(runner=fake),
+    )
+
+    # Assert
+    assert code == 0
+    assert fake.calls[0] == ["buildah", "from", "--authfile", str(auth_file), "debian"]
+    assert fake.subcommands() == [
+        "from", "inspect", "copy", "run", "config", "commit", "rm",
+    ]  # fmt: skip
+    assert fake.calls[5] == ["buildah", "commit", "ctr-1", "out:1"]
+
+
+def test_build_reports_a_buildah_failure_as_an_error(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """
+    Preconditions:
+    - A config lists the local feature "./app"; the fake buildah fails "from".
+    Steps:
+    1. Run "build <config> -t out:1".
+    Post Conditions:
+    - The exit code is 1 and the error says buildah from failed.
+    """
+    # Arrange
+    config = _write_features(tmp_path, {"app": {}})
+    (config.parent / "app" / "install.sh").write_text("#!/bin/sh\n")
+    fake = FakeBuildah(fail_on="from")
+
+    # Act
+    with caplog.at_level(logging.ERROR):
+        code = cli.run(["build", str(config), "-t", "out:1"], buildah=Buildah(runner=fake))
+
+    # Assert
+    assert code == 1
+    assert "buildah from failed" in caplog.text
