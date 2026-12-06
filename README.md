@@ -1,7 +1,7 @@
 # Oshiya
 
 Oshiya is a tool for packing devcontainer features into a single image. This enables you
-to ship a develop environment built of out devcontainer features as a single pre-built
+to ship a development environment built of out devcontainer features as a single pre-built
 bundle, saving start up time.
 
 oshiya reads a `oshiya.json`, which is a subset of `devcontainer.json`, takes the base image and the
@@ -9,6 +9,10 @@ oshiya reads a `oshiya.json`, which is a subset of `devcontainer.json`, takes th
 uses [buildah](https://buildah.io) to build them into one ready-to-use OCI image. The
 feature install work happens once at build time, so a container started from the
 result does not have to repeat it.
+
+## AI Disclosure
+
+Code in this repository was largely authored by Claude Code.
 
 ## `oshiya.json`
 
