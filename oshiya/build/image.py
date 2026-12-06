@@ -170,6 +170,9 @@ def build_image(
     A failed build removes what it created, unless ``keep_on_failure`` is set.
     """
     check_installable(resolution)
+    logger.info(
+        "Creating a working container from %s (pulls the image if it is not local)", config.image
+    )
     workspace = _Workspace(buildah.from_image(config.image, authfile))
     logger.info("Created working container %s from %s", workspace.container, config.image)
     failed = True
@@ -249,6 +252,7 @@ def _install_all(
     tag: str,
     keep_on_failure: bool,
 ) -> None:
+    logger.info("Reading the base image's config")
     base = buildah.image_config(workspace.container)
     image_env = dict(entry.split("=", 1) for entry in base.get("Env") or [] if "=" in entry)
     try:
@@ -275,6 +279,7 @@ def _install_all(
     if label:
         buildah.set_label(workspace.container, LABEL_NAME, label)
     buildah.set_label(workspace.container, VERSION_LABEL, oshiya_version())
+    logger.info("Writing labels and committing %s (can take a while)", tag)
     buildah.config(workspace.container, ["--annotation", f"{BASE_NAME_ANNOTATION}={config.image}"])
     if config.container_user:
         buildah.config(workspace.container, ["--user", config.container_user])
@@ -298,6 +303,7 @@ def history_entry(feature: ResolvedFeature) -> str:
 
 def _checkpoint(buildah: Buildah, workspace: _Workspace) -> None:
     """Commit the working container as a layer and continue in a fresh container from it."""
+    logger.info("Committing the layer (can take a while)")
     image = buildah.commit(workspace.container)
     workspace.intermediate_images.append(image)
     buildah.remove(workspace.container)
@@ -328,7 +334,10 @@ def _install(
     keep_on_failure: bool,
 ) -> None:
     destination = f"{FEATURE_DIR}-{position}"
+    name = feature.fetched.ref.raw
+    logger.info("Copying %s into the container", name)
     buildah.copy(container, feature.fetched.path, destination)
+    logger.info("Running install.sh of %s (its output follows)", name)
     try:
         buildah.run(
             container,

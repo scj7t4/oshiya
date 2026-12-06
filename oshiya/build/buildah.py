@@ -30,12 +30,17 @@ class Buildah:
         self._executable = executable
         self._runner = runner
 
-    def _call(self, *args: str, capture: bool = False) -> str:
+    def _call(self, *args: str, capture: bool = False, show_stderr: bool = False) -> str:
         command = [self._executable, *args]
         logger.debug("Running %s", command)
         try:
             # Output of long-running commands (``run``) goes straight to the terminal.
-            result = self._runner(command, check=True, text=True, capture_output=capture)
+            # With ``show_stderr`` only stdout is captured, so progress that buildah writes
+            # to stderr (an image pull) stays visible.
+            if show_stderr:
+                result = self._runner(command, check=True, text=True, stdout=subprocess.PIPE)
+            else:
+                result = self._runner(command, check=True, text=True, capture_output=capture)
         except FileNotFoundError as error:
             raise BuildahError(f"{self._executable} not found; is buildah installed?") from error
         except subprocess.CalledProcessError as error:
@@ -46,9 +51,12 @@ class Buildah:
         return result.stdout if capture else ""
 
     def from_image(self, image: str, authfile: Path | None = None) -> str:
-        """Create a working container from ``image``; return its name."""
+        """Create a working container from ``image``; return its name.
+
+        buildah's pull progress is shown on stderr as it happens.
+        """
         auth = ["--authfile", str(authfile)] if authfile else []
-        return self._call("from", *auth, image, capture=True).strip()
+        return self._call("from", *auth, image, capture=True, show_stderr=True).strip()
 
     def copy(self, container: str, source: Path, destination: str) -> None:
         self._call("copy", container, str(source), destination, capture=True)
