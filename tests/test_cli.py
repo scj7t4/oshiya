@@ -485,9 +485,9 @@ def test_build_installs_features_and_commits_the_tag(tmp_path: Path) -> None:
     assert code == 0
     assert fake.calls[0] == ["buildah", "from", "--authfile", str(auth_file), "debian"]
     assert fake.subcommands() == [
-        "from", "inspect", "copy", "run", "config", "config", "commit", "rm",
+        "from", "inspect", "copy", "run", "config", "config", "config", "config", "commit", "rm",
     ]  # fmt: skip
-    assert fake.calls[6] == ["buildah", "commit", "ctr-1", "out:1"]
+    assert fake.calls[8] == ["buildah", "commit", "ctr-1", "out:1"]
 
 
 def test_build_reports_a_buildah_failure_as_an_error(

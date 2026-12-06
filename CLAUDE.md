@@ -45,12 +45,12 @@ devcontainer CLI would produce.
 - `oshiya build -t TAG [PATH]`: resolves exactly as `inspect` does (lockfile included),
   then `oshiya/build/` drives buildah: `from`, then per feature in install order a
   `config --env` (its `containerEnv`, `${VAR}` expanded), a `copy` and one `run` of
-  `install.sh` (options and `_REMOTE_USER` etc. as env vars, folder removed afterwards)
+  `install.sh` (options and `_REMOTE_USER` etc. as env vars, folder removed afterwards), a `config --created-by` (the history line: ref, locked digest, options as given)
   and, for all but the last feature, an untagged `commit` plus a new `from` that image, so
   each feature is one layer (the intermediate images are `rmi`'d at the end, also on failure,
   unless `--keep-on-failure`: then the container, images and failed feature folder stay and the
   log gives the commands to inspect and remove them),
-  then `config --label devcontainer.metadata=...` (appended to the base image's), `config --label
+  then `config --annotation org.opencontainers.image.base.name=<image>`, `config --label devcontainer.metadata=...` (appended to the base image's), `config --label
   oshiya.version=<installed version>` (replacing any from the base image) and `commit`.
   Env vars come from `resolve/options.py`. Unit tests use a fake subprocess runner
 - `remoteUser` / `containerUser`, as far as they affect feature install

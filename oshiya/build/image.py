@@ -22,6 +22,7 @@ set: then a failed build leaves them (and the failed feature's folder) for debug
 the log says how to use and remove them.
 """
 
+import json
 import logging
 import re
 from collections.abc import Mapping
@@ -48,6 +49,8 @@ logger = logging.getLogger(__name__)
 INSTALL_SCRIPT = "install.sh"
 # Set on every image oshiya builds; the value is the oshiya version that built it.
 VERSION_LABEL = "oshiya.version"
+# Set on every image oshiya builds: the base image it started from, as docker buildx does.
+BASE_NAME_ANNOTATION = "org.opencontainers.image.base.name"
 # A path inside the container being built (not a host temp file), removed after each install.
 FEATURE_DIR = "/tmp/oshiya-feature"  # noqa: S108
 # $1 is the folder, removed whatever the install did unless $2 is non-empty (keep the
@@ -259,6 +262,7 @@ def _install_all(
         logger.info("Installing %s (%d/%d)", feature.fetched.ref.raw, position, total)
         _apply_container_env(buildah, workspace.container, feature, image_env)
         _install(buildah, workspace.container, feature, position, builtins, keep_on_failure)
+        buildah.config(workspace.container, ["--created-by", history_entry(feature)])
         if position < total:
             _checkpoint(buildah, workspace)
 
@@ -271,10 +275,25 @@ def _install_all(
     if label:
         buildah.set_label(workspace.container, LABEL_NAME, label)
     buildah.set_label(workspace.container, VERSION_LABEL, oshiya_version())
+    buildah.config(workspace.container, ["--annotation", f"{BASE_NAME_ANNOTATION}={config.image}"])
     if config.container_user:
         buildah.config(workspace.container, ["--user", config.container_user])
     buildah.commit(workspace.container, tag)
     logger.info("Built %s", tag)
+
+
+def history_entry(feature: ResolvedFeature) -> str:
+    """The image history line for a feature's layer: its ref, digest (if locked) and options.
+
+    The options are the ones the user (or a dependent) gave, not the defaults, so the
+    line shows what was chosen.
+    """
+    parts = ["oshiya: install", feature.fetched.ref.raw]
+    if feature.locked:
+        parts.append(f"({feature.locked.digest})")
+    if feature.options:
+        parts.append(json.dumps(feature.options, sort_keys=True))
+    return " ".join(parts)
 
 
 def _checkpoint(buildah: Buildah, workspace: _Workspace) -> None:
