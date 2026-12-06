@@ -1,6 +1,6 @@
 [project]
 name = "oshiya"
-version = "0.1.0"
+version = "0.1.1"
 description = ""
 authors = [
     {name = "Stephen Jackson",email = "me@sjcksn.com"}
