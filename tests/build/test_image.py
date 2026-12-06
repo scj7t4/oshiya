@@ -7,7 +7,7 @@ import pytest
 
 from oshiya.build import BuildError, build_image, expand_env
 from oshiya.build.buildah import Buildah
-from oshiya.build.image import VERSION_LABEL, oshiya_version, resolve_users
+from oshiya.build.image import BASE_NAME_ANNOTATION, VERSION_LABEL, oshiya_version, resolve_users
 from oshiya.parse import DevContainerConfig
 from oshiya.resolve import LABEL_NAME, resolve_features
 from tests.build.conftest import FakeBuildah
@@ -143,23 +143,23 @@ def test_each_feature_becomes_its_own_layer_in_install_order(
 
     # Assert
     assert fake.subcommands() == [
-        "from", "inspect", "copy", "run", "commit", "rm", "from",
-        "copy", "run", "config", "config", "commit", "rm", "rmi",
+        "from", "inspect", "copy", "run", "config", "commit", "rm", "from",
+        "copy", "run", "config", "config", "config", "config", "commit", "rm", "rmi",
     ]  # fmt: skip
     assert fake.calls[2][2:4] == ["ctr-1", str(tmp_path / "lib")]
-    assert fake.calls[4] == ["buildah", "commit", "ctr-1"]
-    assert fake.calls[5] == ["buildah", "rm", "ctr-1"]
-    assert fake.calls[6] == ["buildah", "from", "img-1"]
-    assert fake.calls[7][2:4] == ["ctr-2", str(tmp_path / "app")]
-    app_run = fake.calls[8]
+    assert fake.calls[5] == ["buildah", "commit", "ctr-1"]
+    assert fake.calls[6] == ["buildah", "rm", "ctr-1"]
+    assert fake.calls[7] == ["buildah", "from", "img-1"]
+    assert fake.calls[8][2:4] == ["ctr-2", str(tmp_path / "app")]
+    app_run = fake.calls[9]
     assert "ENABLE_X=true" in app_run
     assert "FLAVOR=tea" in app_run
     assert "_REMOTE_USER=root" in app_run
     assert "_CONTAINER_USER=root" in app_run
     assert app_run[2:4] == ["--user", "root"]
-    assert fake.calls[11] == ["buildah", "commit", "ctr-2", "out:1"]
-    assert fake.calls[12] == ["buildah", "rm", "ctr-2"]
-    assert fake.calls[13] == ["buildah", "rmi", "img-1"]
+    assert fake.calls[14] == ["buildah", "commit", "ctr-2", "out:1"]
+    assert fake.calls[15] == ["buildah", "rm", "ctr-2"]
+    assert fake.calls[16] == ["buildah", "rmi", "img-1"]
 
 
 def test_a_single_feature_makes_no_intermediate_image(
@@ -182,9 +182,9 @@ def test_a_single_feature_makes_no_intermediate_image(
 
     # Assert
     assert fake.subcommands() == [
-        "from", "inspect", "copy", "run", "config", "config", "commit", "rm",
+        "from", "inspect", "copy", "run", "config", "config", "config", "config", "commit", "rm",
     ]  # fmt: skip
-    assert fake.calls[6] == ["buildah", "commit", "ctr-1", "out:1"]
+    assert fake.calls[8] == ["buildah", "commit", "ctr-1", "out:1"]
 
 
 def test_a_failure_in_a_later_feature_removes_the_container_and_earlier_layers(
@@ -285,7 +285,7 @@ def test_metadata_label_is_appended_to_the_base_images_label(
     build_image(config, resolution, buildah, "out:1")
 
     # Assert
-    config_call = next(c for c in fake.calls if c[1] == "config")
+    config_call = next(c for c in fake.calls if c[1:3] == ["config", "--label"])
     name, _, value = config_call[3].partition("=")
     assert (config_call[2], name) == ("--label", LABEL_NAME)
     assert json.loads(value) == [{"remoteUser": "dev"}, {"id": "./app", "privileged": True}]
@@ -517,3 +517,64 @@ def test_configured_users_drive_the_install_and_are_recorded_on_the_image(
     assert ["buildah", "config", "--user", "svc", "ctr-1"] in fake.calls
     label = next(c[3] for c in fake.calls if c[1] == "config" and c[2] == "--label")
     assert json.loads(label.partition("=")[2])[-1] == {"remoteUser": "dev", "containerUser": "svc"}
+
+
+def test_each_feature_layer_records_its_ref_and_options_in_the_history(
+    tmp_path: Path, buildah: Buildah, fake: FakeBuildah
+) -> None:
+    """
+    Preconditions:
+    - Local feature "app" depends on local feature "lib"; the user gives "app" the
+      option Flavor=tea and "lib" none.
+    Steps:
+    1. Build the image tagged "out:1".
+    Post Conditions:
+    - Each feature's container gets one "--created-by" line before its commit: "lib"'s
+      names only the ref, "app"'s also the JSON of the options as given.
+    """
+    # Arrange
+    _feature(tmp_path, "lib", {})
+    _feature(tmp_path, "app", {"dependsOn": {"./lib": {}}})
+    config, resolution = _resolve(tmp_path, {"./app": {"Flavor": "tea"}})
+
+    # Act
+    build_image(config, resolution, buildah, "out:1")
+
+    # Assert
+    created_by = [c for c in fake.calls if "--created-by" in c]
+    assert created_by == [
+        ["buildah", "config", "--created-by", "oshiya: install ./lib", "ctr-1"],
+        [
+            "buildah", "config", "--created-by",
+            'oshiya: install ./app {"Flavor": "tea"}', "ctr-2",
+        ],
+    ]  # fmt: skip
+    assert fake.calls.index(created_by[0]) < fake.calls.index(["buildah", "commit", "ctr-1"])
+    assert fake.calls.index(created_by[1]) < fake.calls.index(
+        ["buildah", "commit", "ctr-2", "out:1"]
+    )
+
+
+def test_the_base_image_name_is_recorded_as_an_annotation(
+    tmp_path: Path, buildah: Buildah, fake: FakeBuildah
+) -> None:
+    """
+    Preconditions:
+    - One local feature; the config's base image is "debian:13".
+    Steps:
+    1. Build the image tagged "out:1".
+    Post Conditions:
+    - The container is configured with the base.name annotation "debian:13" before the
+      tagged commit.
+    """
+    # Arrange
+    _feature(tmp_path, "app", {})
+    config, resolution = _resolve(tmp_path, {"./app": {}})
+
+    # Act
+    build_image(config, resolution, buildah, "out:1")
+
+    # Assert
+    annotate = ["buildah", "config", "--annotation", f"{BASE_NAME_ANNOTATION}=debian:13", "ctr-1"]
+    assert annotate in fake.calls
+    assert fake.calls.index(annotate) < fake.calls.index(["buildah", "commit", "ctr-1", "out:1"])

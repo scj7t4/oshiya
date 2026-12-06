@@ -22,6 +22,7 @@ set: then a failed build leaves them (and the failed feature's folder) for debug
 the log says how to use and remove them.
 """
 
+import json
 import logging
 import re
 from collections.abc import Mapping
@@ -48,6 +49,8 @@ logger = logging.getLogger(__name__)
 INSTALL_SCRIPT = "install.sh"
 # Set on every image oshiya builds; the value is the oshiya version that built it.
 VERSION_LABEL = "oshiya.version"
+# Set on every image oshiya builds: the base image it started from, as docker buildx does.
+BASE_NAME_ANNOTATION = "org.opencontainers.image.base.name"
 # A path inside the container being built (not a host temp file), removed after each install.
 FEATURE_DIR = "/tmp/oshiya-feature"  # noqa: S108
 # $1 is the folder, removed whatever the install did unless $2 is non-empty (keep the
@@ -167,6 +170,9 @@ def build_image(
     A failed build removes what it created, unless ``keep_on_failure`` is set.
     """
     check_installable(resolution)
+    logger.info(
+        "Creating a working container from %s (pulls the image if it is not local)", config.image
+    )
     workspace = _Workspace(buildah.from_image(config.image, authfile))
     logger.info("Created working container %s from %s", workspace.container, config.image)
     failed = True
@@ -246,6 +252,7 @@ def _install_all(
     tag: str,
     keep_on_failure: bool,
 ) -> None:
+    logger.info("Reading the base image's config")
     base = buildah.image_config(workspace.container)
     image_env = dict(entry.split("=", 1) for entry in base.get("Env") or [] if "=" in entry)
     try:
@@ -259,6 +266,7 @@ def _install_all(
         logger.info("Installing %s (%d/%d)", feature.fetched.ref.raw, position, total)
         _apply_container_env(buildah, workspace.container, feature, image_env)
         _install(buildah, workspace.container, feature, position, builtins, keep_on_failure)
+        buildah.config(workspace.container, ["--created-by", history_entry(feature)])
         if position < total:
             _checkpoint(buildah, workspace)
 
@@ -271,14 +279,31 @@ def _install_all(
     if label:
         buildah.set_label(workspace.container, LABEL_NAME, label)
     buildah.set_label(workspace.container, VERSION_LABEL, oshiya_version())
+    logger.info("Writing labels and committing %s (can take a while)", tag)
+    buildah.config(workspace.container, ["--annotation", f"{BASE_NAME_ANNOTATION}={config.image}"])
     if config.container_user:
         buildah.config(workspace.container, ["--user", config.container_user])
     buildah.commit(workspace.container, tag)
     logger.info("Built %s", tag)
 
 
+def history_entry(feature: ResolvedFeature) -> str:
+    """The image history line for a feature's layer: its ref, digest (if locked) and options.
+
+    The options are the ones the user (or a dependent) gave, not the defaults, so the
+    line shows what was chosen.
+    """
+    parts = ["oshiya: install", feature.fetched.ref.raw]
+    if feature.locked:
+        parts.append(f"({feature.locked.digest})")
+    if feature.options:
+        parts.append(json.dumps(feature.options, sort_keys=True))
+    return " ".join(parts)
+
+
 def _checkpoint(buildah: Buildah, workspace: _Workspace) -> None:
     """Commit the working container as a layer and continue in a fresh container from it."""
+    logger.info("Committing the layer (can take a while)")
     image = buildah.commit(workspace.container)
     workspace.intermediate_images.append(image)
     buildah.remove(workspace.container)
@@ -309,7 +334,10 @@ def _install(
     keep_on_failure: bool,
 ) -> None:
     destination = f"{FEATURE_DIR}-{position}"
+    name = feature.fetched.ref.raw
+    logger.info("Copying %s into the container", name)
     buildah.copy(container, feature.fetched.path, destination)
+    logger.info("Running install.sh of %s (its output follows)", name)
     try:
         buildah.run(
             container,
