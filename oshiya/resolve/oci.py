@@ -68,9 +68,11 @@ class _StoredCredentialsAuth(oras.auth.TokenAuth):
 class RegistryClient:
     """Fetch manifests and blobs for OCI feature refs.
 
-    Each registry host gets its own ``oras.provider.Registry``, so tokens and
-    credentials for one host are never sent to another. ``registry_factory`` builds
-    one from its ``insecure`` flag; tests pass a fake.
+    Each repository (host plus path) gets its own ``oras.provider.Registry``, so a
+    bearer token is never reused for another repository: registries such as GitLab
+    scope tokens per repository, and oras caches a single token per auth backend.
+    Stored credentials are still looked up per host. ``registry_factory`` builds one
+    from its ``insecure`` flag; tests pass a fake.
     """
 
     def __init__(
@@ -134,7 +136,8 @@ class RegistryClient:
         return f" (if this feature is private, run 'oshiya login {ref.registry}')"
 
     def _registry(self, ref: OciFeatureRef) -> Any:
-        if ref.registry not in self._registries:
+        key = f"{ref.registry}/{ref.repository}"
+        if key not in self._registries:
             insecure = registry_scheme(ref.registry) == "http"
             try:
                 credentials = load_credentials(ref.registry, self._auth_file)
@@ -149,8 +152,8 @@ class RegistryClient:
             auth.prefix = "http" if insecure else "https"
             auth._tls_verify = True
             registry.auth = auth
-            self._registries[ref.registry] = registry
-        return self._registries[ref.registry]
+            self._registries[key] = registry
+        return self._registries[key]
 
 
 def _is_auth_failure(error: Exception) -> bool:

@@ -67,8 +67,9 @@ ghcr.io/scj7t4/oshiya:latest   # the latest release
 ```
 
 The image is linux/amd64
-only. The entrypoint is `oshiya`, and it sets `BUILDAH_ISOLATION=chroot` and
-`STORAGE_DRIVER=vfs`. For example (building inside a container may need `--privileged` or
+only. It runs as the non-root user `oshiya`, with netavark installed and the vfs storage
+driver set in that user's `storage.conf`. The entrypoint is `oshiya`, and it sets
+`BUILDAH_ISOLATION=chroot`. For example (building inside a container may need `--privileged` or
 extra capabilities, depending on the host):
 
 ```bash
