@@ -198,17 +198,19 @@ def test_registry_client_falls_back_to_docker_config(
     assert registry.auth._basic_auth == docker.encode()
 
 
-def test_registry_client_uses_one_oras_registry_per_host(registry_type, auth_file: Path) -> None:
+def test_registry_client_uses_one_oras_registry_per_repository(
+    registry_type, auth_file: Path
+) -> None:
     """
     Preconditions:
     - A registry factory that builds a new fake registry on every call.
     - oshiya's auth file holds credentials for ghcr.io only.
     - Both fakes serve a manifest for their own host's ref.
     Steps:
-    1. Fetch manifests for two refs on ghcr.io and one on quay.io.
+    1. Fetch manifests for two refs in different ghcr.io repositories and one on quay.io.
     Post Conditions:
-    - Two registries were built: one shared by the ghcr.io refs, one for quay.io.
-    - Only the ghcr.io registry carries the stored credentials.
+    - Three registries were built, one per repository, so no bearer token is shared.
+    - Both ghcr.io registries carry the stored credentials; the quay.io one does not.
     """
     # Arrange
     built: list = []
@@ -238,9 +240,10 @@ def test_registry_client_uses_one_oras_registry_per_host(registry_type, auth_fil
         client.fetch_manifest(ref)
 
     # Assert
-    assert [len(r.calls) for r in built] == [2, 1]
+    assert [len(r.calls) for r in built] == [1, 1, 1]
     assert built[0].auth._basic_auth == Credentials("u", "p").encode()
-    assert getattr(built[1].auth, "_basic_auth", None) is None
+    assert built[1].auth._basic_auth == Credentials("u", "p").encode()
+    assert getattr(built[2].auth, "_basic_auth", None) is None
 
 
 def test_registry_client_names_feature_when_auth_file_is_malformed(client, auth_file: Path) -> None:
